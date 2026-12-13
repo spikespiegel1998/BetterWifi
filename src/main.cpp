@@ -10,6 +10,7 @@
 #include <orbis/NetCtl.h>
 #include "graphics.h"
 #include "ui.h"
+#include "update.h"
 std::stringstream debugLogStream;
 
 extern "C" int orbis_syscall(int num, ...);
@@ -601,6 +602,7 @@ static void render(int sel) {
     u.dns2 = manual ? p.v[d2].s : "Automatic";
     if (sel == u.connected && liveDns1[0]) { u.dns1 = liveDns1; u.dns2 = liveDns2; u.inUse = 1; }
   }
+  u.update = updateNote();
   u.dnsChoice = DNS[dns].name; u.msg = msg; u.tone = tone;
   u.menu = menuOpen; u.menuSel = menuSel; u.menuConfirm = menuConfirm;
   drawUi(u);
@@ -759,6 +761,8 @@ int main() {
   scePadInit();
   int pad = scePadOpen(user, 0, 0, NULL);
 
+  updateInit();
+
   // Elevated access is held only while reading/writing, then handed back.
   bool ready = elevate();
   if (!ready) snprintf(msg, sizeof(msg), "GoldHEN not detected. Load GoldHEN and reopen.");
@@ -905,6 +909,7 @@ int main() {
     }
     if (!netStep && frame % 120 == 0) { pollNet(); dirty = true; }
     if (ready && liveDnsStale && netStep < 2 && elevate()) { readLiveDns(); restore(); dirty = true; }
+    if (updateStep(liveIp[0] && !netStep)) dirty = true;
     if (dirty) { renderScreen(sel); dirty = false; }
     if (screen == 3) drawSpinner(frame, 914, 602);
     else if (screen == 1) { if (scanning) drawScanDots(frame, nearbyCount); }

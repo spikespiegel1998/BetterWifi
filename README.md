@@ -5,6 +5,7 @@ Save several Wi-Fi networks on a PS4 running GoldHEN and switch between them.
 ![Main screen](screenshots/main.png)
 
 ## Features
+- Tells you when a newer release is on GitHub (it contacts GitHub once each time it opens; nothing is downloaded)
 - Save up to 10 networks, including IP, DNS and proxy settings
 - Give saved networks your own names
 - Star favorites to pin them to the top

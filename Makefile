@@ -1,11 +1,11 @@
 # Package metadata.
 TITLE       := BetterWifi
-VERSION     := 1.01
+VERSION     := 1.02
 TITLE_ID    := WIFI00001
 CONTENT_ID  := IV0000-WIFI00001_00-WIFIPROFILES0000
 
 # Libraries linked into the ELF.
-LIBS        := -lc -lkernel -lc++ -lSceVideoOut -lSceSysmodule -lSceFreeType -lSceRegMgr -lScePad -lSceUserService -lSceNetCtl
+LIBS        := -lc -lkernel -lc++ -lSceVideoOut -lSceSysmodule -lSceFreeType -lSceRegMgr -lScePad -lSceUserService -lSceNetCtl -lSceNet -lSceSsl -lSceHttp
 
 # Additional compile flags.
 EXTRAFLAGS  := -O2 -DGRAPHICS_USES_FONT -Isrc -I$(OO_PS4_TOOLCHAIN)/include/freetype2

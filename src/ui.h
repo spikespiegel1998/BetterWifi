@@ -133,6 +133,7 @@ struct UiState {
   int tone;                            // 0 info, 1 good, 2 problem, 3 working
   int menu, menuSel, menuConfirm;      // the Options panel
   int inUse;                           // dns1 / dns2 are what the console is using now
+  const char *update;                  // notice about a newer release, or ""
 };
 
 static void drawUi(const UiState &u) {
@@ -140,7 +141,8 @@ static void drawUi(const UiState &u) {
   char buf[200];
   background();
   text("BetterWifi", 100, 130, 60, WHITE);
-  text("Saved networks for your PS4", 102, 175, 28, DIM);
+  if (u.update && u.update[0]) text(u.update, 102, 175, 28, 0xFFC857, 1700);
+  else text("Saved networks for your PS4", 102, 175, 28, DIM);
 
   bool on = u.ip[0] != 0;
   if (on) snprintf(buf, sizeof(buf), "%.32s   %s", u.ssid, u.ip);
