@@ -152,7 +152,7 @@ static void drawUi(const UiState &u) {
   if (!u.count) {
     rrect(100, 230, 1000, 600, 28, CARD);
     text("No networks saved yet", 180, 480, 44, WHITE);
-    text("Press R1 to add one, or Options to save this one.", 180, 545, 28, DIM);
+    text("Press R1 to add one, or Square to save this one.", 180, 545, 28, DIM);
   }
   int first = u.sel > 5 ? u.sel - 5 : 0;
   for (int i = first; i < u.count && i < first + 6; i++) {
@@ -201,22 +201,26 @@ static void drawUi(const UiState &u) {
   text(u.msg, 152, 929, 28, WHITE, 1540);
 
   if (u.menu) {
-    const char *item[6] = {u.count && u.fav[u.sel] ? "Remove from favorites" : "Add to favorites", "Rename",
-                           "Save current network", "Apply DNS now", "Undo last change",
+    const char *item[4] = {"Rename", "Apply DNS now", "Undo last change",
                            u.menuConfirm ? "Press again to delete" : "Delete"};
     rrect(1150, 230, 670, 600, 28, 0x222B45);
     text(u.count ? u.names[u.sel] : "Options", 1195, 300, 36, WHITE, 580);
-    for (int i = 0; i < 6; i++) {
-      int y = 332 + i * 80;
-      bool s = i == u.menuSel, off = !u.count && (i < 2 || i == 5);
-      if (s) rrect(1175, y, 620, 70, 18, ACC);
-      text(item[i], 1205, y + 46, 32, off ? DIM : i == 5 && !s ? 0xFF7B7B : WHITE, 560);
+    for (int i = 0; i < 4; i++) {
+      int y = 340 + i * 90;
+      bool s = i == u.menuSel, off = !u.count && (i == 0 || i == 3);
+      if (s) rrect(1175, y, 620, 76, 18, ACC);
+      text(item[i], 1205, y + 49, 32, off ? DIM : i == 3 && !s ? 0xFF7B7B : WHITE, 560);
     }
     button(G_CROSS, 124, 1010); text("Select", 162, 1020, 28, DIM);
     button(G_CIRCLE, 340, 1010); text("Close", 378, 1020, 28, DIM);
     return;
   }
-  button(G_CROSS, 124, 1010); text("Switch", 162, 1020, 28, DIM);
+  const char *hint[3] = {"Switch", "Save current", u.count && u.fav[u.sel] ? "Unfavorite" : "Favorite"};
+  for (int i = 0, x = 124; i < 3; i++) {  // cross, square, triangle
+    button((Glyph)i, x, 1010);
+    text(hint[i], x + 38, 1020, 28, DIM);
+    x += 38 + textWidth(hint[i], 28) + 70;
+  }
   rrect(1265, 986, 76, 48, 24, 0x222B45);
   text("R1", 1303 - textWidth("R1", 24) / 2, 1019, 24, WHITE);
   text("Add network", 1355, 1020, 28, DIM);

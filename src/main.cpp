@@ -55,7 +55,7 @@ struct Store { uint32_t magic, count; Profile p[MAXP]; };
 #define UNDO  "/data/wifiprofiles_undo.bin"
 
 static Store store;
-static char msg[256] = "Press Options to save the network you are set up on now.";
+static char msg[256] = "Press Square to save the network you are set up on now.";
 static int tone = 0;
 static int netStep = 0, netTime = 0, netRc1 = 0, netRc2 = 0;
 static char target[40] = "";
@@ -608,22 +608,23 @@ static void startConnect() {
 // The Options panel on the home screen. It takes the pad while open and hands the
 // chosen action back as the button bit that the home screen code already handles.
 static uint32_t menuInput(uint32_t hit) {
-  const uint32_t PASS = ORBIS_PAD_BUTTON_CROSS | ORBIS_PAD_BUTTON_R1 | ORBIS_PAD_BUTTON_UP | ORBIS_PAD_BUTTON_DOWN |
-                        ORBIS_PAD_BUTTON_LEFT | ORBIS_PAD_BUTTON_RIGHT;
+  const uint32_t PASS = ORBIS_PAD_BUTTON_CROSS | ORBIS_PAD_BUTTON_SQUARE | ORBIS_PAD_BUTTON_R1 | ORBIS_PAD_BUTTON_UP |
+                        ORBIS_PAD_BUTTON_DOWN | ORBIS_PAD_BUTTON_LEFT | ORBIS_PAD_BUTTON_RIGHT;
   if (!menuOpen) {
-    if (hit & ORBIS_PAD_BUTTON_OPTIONS) { menuOpen = true; menuSel = store.count ? 0 : 2; menuConfirm = false; return 0; }
-    return hit & PASS;
+    if (hit & ORBIS_PAD_BUTTON_OPTIONS) { menuOpen = true; menuSel = store.count ? 0 : 1; menuConfirm = false; return 0; }
+    // Triangle means favorite here; downstream that action is the R2 bit
+    return (hit & PASS) | (hit & ORBIS_PAD_BUTTON_TRIANGLE ? ORBIS_PAD_BUTTON_R2 : 0);
   }
   if (hit & (ORBIS_PAD_BUTTON_CIRCLE | ORBIS_PAD_BUTTON_OPTIONS)) { menuOpen = menuConfirm = false; return 0; }
-  if (hit & ORBIS_PAD_BUTTON_UP) { menuSel = (menuSel + 5) % 6; menuConfirm = false; }
-  if (hit & ORBIS_PAD_BUTTON_DOWN) { menuSel = (menuSel + 1) % 6; menuConfirm = false; }
+  if (hit & ORBIS_PAD_BUTTON_UP) { menuSel = (menuSel + 3) % 4; menuConfirm = false; }
+  if (hit & ORBIS_PAD_BUTTON_DOWN) { menuSel = (menuSel + 1) % 4; menuConfirm = false; }
   if (!(hit & ORBIS_PAD_BUTTON_CROSS)) return 0;
-  // favorite, rename, save current, apply DNS, undo, delete
-  static const uint32_t ACT[6] = {ORBIS_PAD_BUTTON_R2, ORBIS_PAD_BUTTON_L1, ORBIS_PAD_BUTTON_SQUARE,
-                                  ORBIS_PAD_BUTTON_OPTIONS, ORBIS_PAD_BUTTON_CIRCLE, ORBIS_PAD_BUTTON_TRIANGLE};
-  if (!store.count && (menuSel < 2 || menuSel == 5)) return 0;  // needs a saved network
+  // rename, apply DNS, undo, delete
+  static const uint32_t ACT[4] = {ORBIS_PAD_BUTTON_L1, ORBIS_PAD_BUTTON_OPTIONS, ORBIS_PAD_BUTTON_CIRCLE,
+                                  ORBIS_PAD_BUTTON_TRIANGLE};
+  if (!store.count && (menuSel == 0 || menuSel == 3)) return 0;  // needs a saved network
   if (netStep) { tone = 2; snprintf(msg, sizeof(msg), "Still switching networks. Try again in a moment."); return 0; }
-  if (menuSel == 5 && !menuConfirm) menuConfirm = true;  // stays open for the second press
+  if (menuSel == 3 && !menuConfirm) menuConfirm = true;  // stays open for the second press
   else menuOpen = menuConfirm = false;
   return ACT[menuSel];
 }
