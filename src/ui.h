@@ -217,9 +217,9 @@ static void drawUi(const UiState &u) {
     return;
   }
   button(G_CROSS, 124, 1010); text("Switch", 162, 1020, 28, DIM);
-  rrect(1345, 986, 76, 48, 24, 0x222B45);
-  text("R1", 1383 - textWidth("R1", 24) / 2, 1019, 24, WHITE);
-  text("Add network", 1435, 1020, 28, DIM);
+  rrect(1265, 986, 76, 48, 24, 0x222B45);
+  text("R1", 1303 - textWidth("R1", 24) / 2, 1019, 24, WHITE);
+  text("Add network", 1355, 1020, 28, DIM);
   rrect(1610, 986, 130, 48, 24, 0x222B45);
   text("OPTIONS", 1675 - textWidth("OPTIONS", 22) / 2, 1018, 22, WHITE);
   text("More", 1752, 1020, 28, DIM);
