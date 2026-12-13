@@ -6,6 +6,7 @@ Save several Wi-Fi networks on a PS4 running GoldHEN and switch between them.
 
 ## Features
 - Save up to 10 networks, including IP, DNS and proxy settings
+- Give saved networks your own names
 - Signal bars and 2.4 / 5 GHz labels from a live scan
 - Add a WPA/WPA2 network from the app with an on-screen keyboard
 - Goes back to the previous network if a connection fails
@@ -36,6 +37,7 @@ Save several Wi-Fi networks on a PS4 running GoldHEN and switch between them.
 | Circle | Undo the last change |
 | Left / Right | Choose DNS preset |
 | Options | Apply DNS preset now |
+| L1 | Rename the selected network |
 | R1 | Add a network |
 
 On the keyboard: L3 capitals, R3 symbols, L2 show/hide, Options connect.

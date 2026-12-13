@@ -73,6 +73,31 @@ static void restore() {  // and undo it once the last user is done
 
 static const char *ssidOf(const Profile &p) { return p.v[0].s; }
 
+// Nicknames live in their own file, so the saved networks file is unchanged.
+#define NICKFILE "/data/wifiprofiles_names.bin"
+#define NICKLEN 24
+struct Nick { char ssid[33]; char name[NICKLEN + 1]; };
+struct Nicks { uint32_t magic; Nick e[MAXP]; };
+static Nicks nicks;
+
+static const char *nickOf(const char *ssid) {
+  for (int i = 0; i < MAXP; i++)
+    if (nicks.e[i].name[0] && !strcmp(nicks.e[i].ssid, ssid)) return nicks.e[i].name;
+  return ssid;
+}
+// an empty name, or the network's own name, removes the nickname
+static void setNick(const char *ssid, const char *name) {
+  Nick *slot = NULL;
+  for (int i = 0; i < MAXP; i++)
+    if (!strcmp(nicks.e[i].ssid, ssid)) { slot = &nicks.e[i]; break; }
+    else if (!slot && !nicks.e[i].name[0]) slot = &nicks.e[i];
+  if (!slot) return;
+  memset(slot, 0, sizeof(*slot));
+  if (!name[0] || !strcmp(name, ssid)) return;
+  snprintf(slot->ssid, sizeof(slot->ssid), "%s", ssid);
+  snprintf(slot->name, sizeof(slot->name), "%s", name);
+}
+
 static int readCurrent(Profile &p) {
   memset(&p, 0, sizeof(p));
   int err = 0;
@@ -127,7 +152,7 @@ static void doSave(int &sel) {
   store.p[i] = cur;
   if (i == store.count) store.count++;
   sel = i;
-  snprintf(msg, sizeof(msg), saveFile(STORE, &store, sizeof(store)) ? "Saved %s" : "FAILED to write file for %s", ssidOf(cur));
+  snprintf(msg, sizeof(msg), saveFile(STORE, &store, sizeof(store)) ? "Saved %s" : "FAILED to write file for %s", nickOf(ssidOf(cur)));
 }
 
 // DNS choices. 0 leaves each profile exactly as it was saved.
@@ -176,7 +201,7 @@ static void startRestart(const char *ssid) {
   havePending = false;
   netStep = 1; netTime = 0; tone = 3;
   undoing = false;
-  snprintf(msg, sizeof(msg), "Connecting to %s...", target);
+  snprintf(msg, sizeof(msg), "Connecting to %s...", nickOf(target));
 }
 
 static void apply(const Profile &p) {
@@ -435,7 +460,7 @@ static void stepRestart() {
     pollNet();
     if (liveIp[0] && !strcmp(liveSsid, target)) {
       netStep = 0; tone = 1;
-      snprintf(msg, sizeof(msg), "Connected to %s", target);
+      snprintf(msg, sizeof(msg), "Connected to %s", nickOf(target));
       failedSsid[0] = 0;
       memset(pass, 0, sizeof(pass));
       if (havePending && elevate()) {
@@ -468,8 +493,8 @@ static void stepRevert(int &scr) {
     }
     if (ok) {
       startRestart(ssidOf(old));
-      snprintf(msg, sizeof(msg), "Could not connect to %s. Reconnecting to %s...", lostName,
-               ssidOf(old)[0] ? ssidOf(old) : "your previous connection");
+      snprintf(msg, sizeof(msg), "Could not connect to %s. Reconnecting to %s...", nickOf(lostName),
+               ssidOf(old)[0] ? nickOf(ssidOf(old)) : "your previous connection");
       revert = 2;
     } else {
       revert = 0;
@@ -480,10 +505,10 @@ static void stepRevert(int &scr) {
     bool back = tone == 1;
     tone = 2;
     if (back)
-      snprintf(msg, sizeof(msg), "Could not connect to %s. You're back on %s.", lostName,
-               target[0] ? target : "your previous connection");
+      snprintf(msg, sizeof(msg), "Could not connect to %s. You're back on %s.", nickOf(lostName),
+               target[0] ? nickOf(target) : "your previous connection");
     else
-      snprintf(msg, sizeof(msg), "Could not connect to %s. Old settings restored; toggle Connect to the Internet.", lostName);
+      snprintf(msg, sizeof(msg), "Could not connect to %s. Old settings restored; toggle Connect to the Internet.", nickOf(lostName));
     failedSsid[0] = 0;  // the PS4 holds the old settings again
     if (failedNew) {    // reopen the keyboard with what was typed
       snprintf(joinSsid, sizeof(joinSsid), "%s", lostName);
@@ -496,15 +521,15 @@ static void render(int sel) {
   UiState u; memset(&u, 0, sizeof(u));
   u.count = store.count; u.sel = sel; u.connected = -1;
   for (uint32_t i = 0; i < store.count; i++) {
-    u.names[i] = ssidOf(store.p[i]);
-    if (liveIp[0] && !strcmp(liveSsid, u.names[i])) u.connected = i;
+    u.names[i] = nickOf(ssidOf(store.p[i]));
+    if (liveIp[0] && !strcmp(liveSsid, ssidOf(store.p[i]))) u.connected = i;
   }
   u.ssid = liveSsid; u.ip = liveIp;
   u.scanned = scanned;
   for (uint32_t i = 0; i < store.count; i++) {
     bool live = (int)i == u.connected;
-    u.signal[i] = live ? liveSignal : strength(u.names[i]);
-    u.bands[i] = live && liveBand ? liveBand : bandsOf(u.names[i]);
+    u.signal[i] = live ? liveSignal : strength(ssidOf(store.p[i]));
+    u.bands[i] = live && liveBand ? liveBand : bandsOf(ssidOf(store.p[i]));
   }
   u.password = u.dns1 = u.dns2 = "";
   if (store.count) {
@@ -516,6 +541,7 @@ static void render(int sel) {
       if (KEYS[k].id == 0x14140600) d2 = k;
     }
     const Profile &p = store.p[sel];
+    if (strcmp(nickOf(ssidOf(p)), ssidOf(p))) u.realName = ssidOf(p);
     u.password = p.v[pass].s[0] ? "Saved (hidden)" : "None saved";
     bool manual = p.v[flag].i == 1;
     u.dns1 = manual ? p.v[d1].s : "Automatic";
@@ -527,11 +553,13 @@ static void render(int sel) {
 
 static int screen = 0, listSel = 0, kbRow = 1, kbCol = 0, kbPage = 0;
 static bool kbShift = false, kbShow = true;
+static char editName[NICKLEN + 1] = "", editSsid[33] = "";
 
 static void renderScreen(int sel) {
   if (screen == 1) drawNearby(nearby, nearbyCount, listSel, scanning ? 1 : 0);
   else if (screen == 2) drawKeyboard(joinSsid, pass, kbRow, kbCol, kbPage, kbShift, kbShow, tone == 2 ? msg : "");
-  else if (screen == 3) drawConnecting(revert == 2 ? "Reconnecting to" : "Connecting to", revert == 2 ? target : joinSsid);
+  else if (screen == 3) drawConnecting(revert == 2 ? "Reconnecting to" : "Connecting to", nickOf(revert == 2 ? target : joinSsid));
+  else if (screen == 4) drawKeyboard(editSsid, editName, kbRow, kbCol, kbPage, kbShift, true, "", true);
   else render(sel);
 }
 
@@ -555,15 +583,29 @@ static void addInput(uint32_t hit) {
   if (kbCol >= len) kbCol = len - 1;
   if (hit & ORBIS_PAD_BUTTON_LEFT) kbCol = (kbCol + len - 1) % len;
   if (hit & ORBIS_PAD_BUTTON_RIGHT) kbCol = (kbCol + 1) % len;
-  size_t n = strlen(pass);
-  if ((hit & ORBIS_PAD_BUTTON_CROSS) && n < 63) pass[n++] = kbChar(kbPage, kbRow, kbCol, kbShift);
-  if ((hit & ORBIS_PAD_BUTTON_TRIANGLE) && n < 63) pass[n++] = ' ';
-  if ((hit & ORBIS_PAD_BUTTON_SQUARE) && n) pass[--n] = 0;
+  char *buf = screen == 4 ? editName : pass;
+  const size_t max = screen == 4 ? NICKLEN : 63;
+  size_t n = strlen(buf);
+  if ((hit & ORBIS_PAD_BUTTON_CROSS) && n < max) { buf[n++] = kbChar(kbPage, kbRow, kbCol, kbShift); buf[n] = 0; }
+  if ((hit & ORBIS_PAD_BUTTON_TRIANGLE) && n < max) { buf[n++] = ' '; buf[n] = 0; }
+  if ((hit & ORBIS_PAD_BUTTON_SQUARE) && n) buf[--n] = 0;
   if (hit & ORBIS_PAD_BUTTON_L3) kbShift = !kbShift;
   if (hit & ORBIS_PAD_BUTTON_R3) {
     kbPage ^= 1;
     int l2 = strlen(KB[kbPage][kbRow]);
     if (kbCol >= l2) kbCol = l2 - 1;
+  }
+  if (screen == 4) {
+    if (hit & ORBIS_PAD_BUTTON_CIRCLE) { screen = 0; tone = 0; snprintf(msg, sizeof(msg), "Name not changed."); }
+    else if ((hit & ORBIS_PAD_BUTTON_OPTIONS) && elevate()) {
+      while (n && buf[n - 1] == ' ') buf[--n] = 0;
+      setNick(editSsid, editName);
+      bool ok = saveFile(NICKFILE, &nicks, sizeof(nicks));
+      restore();
+      screen = 0; tone = ok ? 1 : 2;
+      snprintf(msg, sizeof(msg), ok ? "Now showing as %s" : "FAILED to save the name for %s", nickOf(editSsid));
+    }
+    return;
   }
   if (hit & ORBIS_PAD_BUTTON_L2) kbShow = !kbShow;
   if (hit & ORBIS_PAD_BUTTON_CIRCLE) {
@@ -606,6 +648,11 @@ int main() {
       memset(&store, 0, sizeof(store));
       store.magic = MAGIC;
     }
+    if (!loadFile(NICKFILE, &nicks, sizeof(nicks)) || nicks.magic != MAGIC) {
+      memset(&nicks, 0, sizeof(nicks));
+      nicks.magic = MAGIC;
+    }
+    for (int i = 0; i < MAXP; i++) nicks.e[i].ssid[32] = nicks.e[i].name[NICKLEN] = 0;
     if (!loadFile(DNSFILE, &dns, sizeof(dns)) || dns < 0 || dns >= NDNS) dns = 0;
     restore();
   }
@@ -646,6 +693,16 @@ int main() {
       else { screen = 1; listSel = 0; buildNearby(); autoScan = true; startScan(); }
       dirty = true; hit = 0;
     }
+    if (!screen && ready && (hit & ORBIS_PAD_BUTTON_L1) && store.count) {
+      if (netStep) { tone = 2; snprintf(msg, sizeof(msg), "Still switching networks. Try again in a moment."); }
+      else {
+        snprintf(editSsid, sizeof(editSsid), "%s", ssidOf(store.p[sel]));
+        snprintf(editName, sizeof(editName), "%s", nickOf(editSsid));
+        if (strlen(nickOf(editSsid)) > NICKLEN) editName[0] = 0;
+        kbRow = 1; kbCol = 0; kbPage = 0; kbShift = false; screen = 4;
+      }
+      dirty = true; hit = 0;
+    }
     // while restarting, only moving around and picking a DNS are allowed
     if (netStep) hit &= ORBIS_PAD_BUTTON_UP | ORBIS_PAD_BUTTON_DOWN | ORBIS_PAD_BUTTON_LEFT | ORBIS_PAD_BUTTON_RIGHT;
     if (hit) { dirty = true; if (!netStep) tone = 0; }
@@ -678,8 +735,10 @@ int main() {
       if ((hit & ORBIS_PAD_BUTTON_TRIANGLE) && store.count) {
         if (!confirmDelete) {
           confirmDelete = true;
-          snprintf(msg, sizeof(msg), "Press TRIANGLE again to delete %s", ssidOf(store.p[sel]));
+          snprintf(msg, sizeof(msg), "Press TRIANGLE again to delete %s", nickOf(ssidOf(store.p[sel])));
         } else {
+          setNick(ssidOf(store.p[sel]), "");
+          saveFile(NICKFILE, &nicks, sizeof(nicks));
           for (uint32_t i = sel; i + 1 < store.count; i++) store.p[i] = store.p[i + 1];
           store.count--;
           if (sel && sel >= (int)store.count) sel--;

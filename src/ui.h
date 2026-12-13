@@ -104,6 +104,7 @@ struct UiState {
   const char *ssid, *ip;               // live connection ("" if none)
   const char *password, *dns1, *dns2;  // details of the selected profile
   const char *dnsChoice, *msg;
+  const char *realName;                // the network's own name, if the selected one was renamed
   int tone;                            // 0 info, 1 good, 2 problem, 3 working
 };
 
@@ -153,6 +154,7 @@ static void drawUi(const UiState &u) {
   rrect(1150, 230, 670, 600, 28, CARD);
   if (u.count) {
     text(u.names[u.sel], 1195, 305, 42, WHITE, 580);
+    if (u.realName) text(u.realName, 1197, 337, 22, DIM, 580);
     const char *label[3] = {"PASSWORD", "PRIMARY DNS", "SECONDARY DNS"};
     const char *val[3] = {u.password, u.dns1, u.dns2};
     for (int i = 0; i < 3; i++) {
@@ -181,7 +183,8 @@ static void drawUi(const UiState &u) {
   rrect(x - 24, 986, 150, 48, 24, 0x222B45);
   text("OPTIONS", x - 2, 1019, 24, WHITE);
   text("Apply DNS", x + 140, 1020, 28, DIM);
-  text("R1: add network", 1560, 1020, 24, WHITE);
+  text("L1: rename", 1390, 1020, 24, WHITE);
+  text("R1: add network", 1590, 1020, 24, WHITE);
 }
 
 // three pulsing dots at the right end of the message bar; cheap enough for every frame
@@ -227,10 +230,10 @@ static void drawNearby(const Nearby *n, int count, int sel, int scanning) {
   button(G_CIRCLE, 340, 1010); text("Back", 378, 1020, 28, DIM);
 }
 
-static void drawKeyboard(const char *ssid, const char *pass, int row, int col, int page, bool shift, bool show, const char *error) {
+static void drawKeyboard(const char *ssid, const char *pass, int row, int col, int page, bool shift, bool show, const char *error, bool rename = false) {
   const uint32_t CARD = 0x171E33, ACC = 0x4F7DFF, WHITE = 0xF4F6FF, DIM = 0x8B94B3;
   background();
-  text("Password", 100, 130, 60, WHITE);
+  text(rename ? "Rename" : "Password", 100, 130, 60, WHITE);
   text(ssid, 102, 175, 28, DIM, 1700);
   rrect(100, 210, 1720, 110, 24, CARD);
   char shown[64];
@@ -238,7 +241,7 @@ static void drawKeyboard(const char *ssid, const char *pass, int row, int col, i
   for (size_t i = 0; i < n; i++) shown[i] = show ? pass[i] : '*';
   shown[n] = 0;
   if (n) text(shown, 140, 278, 34, WHITE, 1500);
-  else text("8 to 63 characters", 140, 278, 34, DIM);
+  else text(rename ? "Leave empty to use the network's own name" : "8 to 63 characters", 140, 278, 34, DIM);
   char cnt[8]; snprintf(cnt, sizeof(cnt), "%d", (int)n);
   text(cnt, 1740, 278, 28, DIM);
   for (int r = 0; r < 4; r++)
@@ -256,9 +259,9 @@ static void drawKeyboard(const char *ssid, const char *pass, int row, int col, i
   button(G_CIRCLE, 680, 965); text("Back", 718, 975, 28, DIM);
   text(shift ? "L3: lowercase" : "L3: CAPITALS", 870, 975, 28, DIM);
   text(page ? "R3: letters" : "R3: symbols", 1130, 975, 28, DIM);
-  text(show ? "L2: hide" : "L2: show", 1360, 975, 28, DIM);
+  if (!rename) text(show ? "L2: hide" : "L2: show", 1360, 975, 28, DIM);
   rrect(1540, 942, 280, 48, 24, ACC);
-  text("OPTIONS: connect", 1560, 975, 26, WHITE);
+  text(rename ? "OPTIONS: save" : "OPTIONS: connect", 1560, 975, 26, WHITE);
 }
 
 static void drawConnecting(const char *title, const char *ssid) {
