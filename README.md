@@ -33,19 +33,14 @@ Save several Wi-Fi networks on a PS4 running GoldHEN and switch between them.
 | Button | Action |
 |---|---|
 | Cross | Switch to the selected network |
-| Square | Save the network the PS4 is set up on now |
-| Triangle (twice) | Delete |
-| Circle | Undo the last change |
 | Left / Right | Choose DNS preset |
-| Options | Apply DNS preset now |
-| R2 | Favorite / unfavorite |
-| L1 | Rename the selected network |
 | R1 | Add a network |
+| Options | Open the menu: favorite, rename, save current, apply DNS, undo, delete |
 
 On the keyboard: L3 capitals, R3 symbols, L2 show/hide, Options connect.
 
 ## Known limits
-- No open, hidden, WEP or username-based (enterprise) networks from the app. Set those up in PS4 Settings, then press Square.
+- No open, hidden, WEP or username-based (enterprise) networks from the app. Set those up in PS4 Settings, then use Save current network under Options.
 - One crash (CE-34878-0) happened during scan testing and its cause was never found. If a scan doesn't finish cleanly, automatic scanning turns off until you open Add a network.
 
 ## Build

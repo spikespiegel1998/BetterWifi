@@ -55,7 +55,7 @@ struct Store { uint32_t magic, count; Profile p[MAXP]; };
 #define UNDO  "/data/wifiprofiles_undo.bin"
 
 static Store store;
-static char msg[256] = "Press Square to save the network you are set up on now.";
+static char msg[256] = "Press Options to save the network you are set up on now.";
 static int tone = 0;
 static int netStep = 0, netTime = 0, netRc1 = 0, netRc2 = 0;
 static char target[40] = "";
@@ -236,7 +236,7 @@ static void apply(const Profile &p) {
   failedSsid[0] = 0;
   memset(pass, 0, sizeof(pass));
   int err, fails = writeProfile(p, err);
-  if (fails) snprintf(msg, sizeof(msg), "%d settings failed (0x%08X). Press Circle to undo.", fails, err);
+  if (fails) snprintf(msg, sizeof(msg), "%d settings failed (0x%08X). Undo it from Options.", fails, err);
   else startRestart(ssidOf(p));
 }
 
@@ -278,7 +278,7 @@ static bool connectNew(const char *ssid, const char *pass) {
   setKey(next, 0x141E0300, 0, "");
   useDns(next);
   int err, fails = writeProfile(next, err);
-  if (fails) { tone = 2; snprintf(msg, sizeof(msg), "%d settings failed (0x%08X). Press Circle to undo.", fails, err); return false; }
+  if (fails) { tone = 2; snprintf(msg, sizeof(msg), "%d settings failed (0x%08X). Undo it from Options.", fails, err); return false; }
   startRestart(ssid);
   pending = next;
   havePending = true;
@@ -306,7 +306,7 @@ static void doDns() {
   }
   useDns(cur);
   int err, fails = writeProfile(cur, err);
-  if (fails) snprintf(msg, sizeof(msg), "%d settings failed (0x%08X). Press Circle to undo.", fails, err);
+  if (fails) snprintf(msg, sizeof(msg), "%d settings failed (0x%08X). Undo it from Options.", fails, err);
   else startRestart(ssidOf(cur));
 }
 
@@ -497,7 +497,7 @@ static void stepRestart() {
       }
     } else if (netTime > 1200) {
       netStep = 0; tone = 2;
-      snprintf(msg, sizeof(msg), havePending ? "Could not connect to %s. Check the password, or press Circle to go back."
+      snprintf(msg, sizeof(msg), havePending ? "Could not connect to %s. Check the password, or choose Undo under Options."
                                               : "Could not connect to %s. Toggle Connect to the Internet in Settings.", target);
       if (havePending) snprintf(failedSsid, sizeof(failedSsid), "%s", target);
       if (wasOnline) {
@@ -545,6 +545,9 @@ static void stepRevert(int &scr) {
   }
 }
 
+static bool menuOpen = false, menuConfirm = false;
+static int menuSel = 0;
+
 static void render(int sel) {
   UiState u; memset(&u, 0, sizeof(u));
   u.count = store.count; u.sel = sel; u.connected = -1;
@@ -577,6 +580,7 @@ static void render(int sel) {
     u.dns2 = manual ? p.v[d2].s : "Automatic";
   }
   u.dnsChoice = DNS[dns].name; u.msg = msg; u.tone = tone;
+  u.menu = menuOpen; u.menuSel = menuSel; u.menuConfirm = menuConfirm;
   drawUi(u);
 }
 
@@ -601,6 +605,29 @@ static void startConnect() {
     if (ok) screen = 3;
   }
 }
+// The Options panel on the home screen. It takes the pad while open and hands the
+// chosen action back as the button bit that the home screen code already handles.
+static uint32_t menuInput(uint32_t hit) {
+  const uint32_t PASS = ORBIS_PAD_BUTTON_CROSS | ORBIS_PAD_BUTTON_R1 | ORBIS_PAD_BUTTON_UP | ORBIS_PAD_BUTTON_DOWN |
+                        ORBIS_PAD_BUTTON_LEFT | ORBIS_PAD_BUTTON_RIGHT;
+  if (!menuOpen) {
+    if (hit & ORBIS_PAD_BUTTON_OPTIONS) { menuOpen = true; menuSel = store.count ? 0 : 2; menuConfirm = false; return 0; }
+    return hit & PASS;
+  }
+  if (hit & (ORBIS_PAD_BUTTON_CIRCLE | ORBIS_PAD_BUTTON_OPTIONS)) { menuOpen = menuConfirm = false; return 0; }
+  if (hit & ORBIS_PAD_BUTTON_UP) { menuSel = (menuSel + 5) % 6; menuConfirm = false; }
+  if (hit & ORBIS_PAD_BUTTON_DOWN) { menuSel = (menuSel + 1) % 6; menuConfirm = false; }
+  if (!(hit & ORBIS_PAD_BUTTON_CROSS)) return 0;
+  // favorite, rename, save current, apply DNS, undo, delete
+  static const uint32_t ACT[6] = {ORBIS_PAD_BUTTON_R2, ORBIS_PAD_BUTTON_L1, ORBIS_PAD_BUTTON_SQUARE,
+                                  ORBIS_PAD_BUTTON_OPTIONS, ORBIS_PAD_BUTTON_CIRCLE, ORBIS_PAD_BUTTON_TRIANGLE};
+  if (!store.count && (menuSel < 2 || menuSel == 5)) return 0;  // needs a saved network
+  if (netStep) { tone = 2; snprintf(msg, sizeof(msg), "Still switching networks. Try again in a moment."); return 0; }
+  if (menuSel == 5 && !menuConfirm) menuConfirm = true;  // stays open for the second press
+  else menuOpen = menuConfirm = false;
+  return ACT[menuSel];
+}
+
 static void addInput(uint32_t hit) {
   if (screen == 3) return;  // connecting: wait for the result
   if (screen == 1) {
@@ -649,7 +676,7 @@ static void addInput(uint32_t hit) {
     memset(pass, 0, sizeof(pass));
     if (failedSsid[0]) {  // leaving a retry: go home, where Circle restores the old network
       screen = 0; tone = 2;
-      snprintf(msg, sizeof(msg), "%s did not connect. Press Circle to go back to your previous network.", failedSsid);
+      snprintf(msg, sizeof(msg), "%s did not connect. Choose Undo under Options to go back.", failedSsid);
     } else { tone = 0; screen = 1; }
   }
   if (hit & ORBIS_PAD_BUTTON_OPTIONS) startConnect();
@@ -720,6 +747,8 @@ int main() {
     if ((d.buttons & DPAD) && (d.buttons & DPAD) == heldDir) {
       if (++heldFor > 25 && heldFor % 6 == 0) hit |= heldDir;
     } else { heldDir = d.buttons & DPAD; heldFor = 0; }
+    if (screen) menuOpen = menuConfirm = false;
+    else if (ready && hit) { dirty = true; hit = menuInput(hit); if (!menuConfirm) confirmDelete = false; }
     if (screen) {
       if (hit) { dirty = true; addInput(hit); }
       hit = 0;
@@ -786,7 +815,7 @@ int main() {
       if ((hit & ORBIS_PAD_BUTTON_TRIANGLE) && store.count) {
         if (!confirmDelete) {
           confirmDelete = true;
-          snprintf(msg, sizeof(msg), "Press TRIANGLE again to delete %s", nickOf(ssidOf(store.p[sel])));
+          snprintf(msg, sizeof(msg), "Select Delete again to remove %s", nickOf(ssidOf(store.p[sel])));
         } else {
           setNick(ssidOf(store.p[sel]), "");
           saveFile(NICKFILE, &nicks, sizeof(nicks));

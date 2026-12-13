@@ -131,6 +131,7 @@ struct UiState {
   const char *dnsChoice, *msg;
   const char *realName;                // the network's own name, if the selected one was renamed
   int tone;                            // 0 info, 1 good, 2 problem, 3 working
+  int menu, menuSel, menuConfirm;      // the Options panel
 };
 
 static void drawUi(const UiState &u) {
@@ -151,7 +152,7 @@ static void drawUi(const UiState &u) {
   if (!u.count) {
     rrect(100, 230, 1000, 600, 28, CARD);
     text("No networks saved yet", 180, 480, 44, WHITE);
-    text("Set up Wi-Fi in PS4 Settings, then press Square.", 180, 545, 28, DIM);
+    text("Press R1 to add one, or Options to save this one.", 180, 545, 28, DIM);
   }
   int first = u.sel > 5 ? u.sel - 5 : 0;
   for (int i = first; i < u.count && i < first + 6; i++) {
@@ -199,19 +200,29 @@ static void drawUi(const UiState &u) {
   rrect(120, 900, 8, 36, 4, tone);
   text(u.msg, 152, 929, 28, WHITE, 1540);
 
-  const char *hint[4] = {"Switch", "Save current", "Delete", "Undo"};
-  int x = 124;
-  for (int i = 0; i < 4; i++) {
-    button((Glyph)i, x, 1010);
-    text(hint[i], x + 38, 1020, 28, DIM);
-    x += 38 + textWidth(hint[i], 28) + 70;
+  if (u.menu) {
+    const char *item[6] = {u.count && u.fav[u.sel] ? "Remove from favorites" : "Add to favorites", "Rename",
+                           "Save current network", "Apply DNS now", "Undo last change",
+                           u.menuConfirm ? "Press again to delete" : "Delete"};
+    rrect(1150, 230, 670, 600, 28, 0x222B45);
+    text(u.count ? u.names[u.sel] : "Options", 1195, 300, 36, WHITE, 580);
+    for (int i = 0; i < 6; i++) {
+      int y = 332 + i * 80;
+      bool s = i == u.menuSel, off = !u.count && (i < 2 || i == 5);
+      if (s) rrect(1175, y, 620, 70, 18, ACC);
+      text(item[i], 1205, y + 46, 32, off ? DIM : i == 5 && !s ? 0xFF7B7B : WHITE, 560);
+    }
+    button(G_CROSS, 124, 1010); text("Select", 162, 1020, 28, DIM);
+    button(G_CIRCLE, 340, 1010); text("Close", 378, 1020, 28, DIM);
+    return;
   }
-  rrect(x - 24, 986, 150, 48, 24, 0x222B45);
-  text("OPTIONS", x - 2, 1019, 24, WHITE);
-  text("Apply DNS", x + 140, 1020, 28, DIM);
-  text("R2: favorite", 1310, 1020, 24, WHITE);
-  text("L1: rename", 1482, 1020, 24, WHITE);
-  text("R1: add network", 1642, 1020, 24, WHITE);
+  button(G_CROSS, 124, 1010); text("Switch", 162, 1020, 28, DIM);
+  rrect(1345, 986, 76, 48, 24, 0x222B45);
+  text("R1", 1383 - textWidth("R1", 24) / 2, 1019, 24, WHITE);
+  text("Add network", 1435, 1020, 28, DIM);
+  rrect(1610, 986, 130, 48, 24, 0x222B45);
+  text("OPTIONS", 1675 - textWidth("OPTIONS", 22) / 2, 1018, 22, WHITE);
+  text("More", 1752, 1020, 28, DIM);
 }
 
 // three pulsing dots at the right end of the message bar; cheap enough for every frame
