@@ -354,8 +354,7 @@ struct Seen { char ssid[33]; int percent; int band; };  // band: 1 = 2.4, 2 = 5 
 static Seen seen[64], fresh[64];
 static int seenCount = 0, freshCount = 0, freshOk = 0;
 static bool scanned = false, scanning = false;
-static int scanDone = 0, scanAge = 0, surviveTimer = 0;
-#define GUARD "/data/wifiscan_busy"   // left behind if the app dies during a scan
+static int scanDone = 0, scanAge = 0;
 
 static void *scanWorker(void *) {
   static uint8_t macs[4096];
@@ -401,20 +400,15 @@ static int bandsOf(const char *ssid) {
 
 static void startScan() {
   if (scanning || !elevate()) return;
-  FILE *g = fopen(GUARD, "w");
-  if (g) fclose(g);
   OrbisPthread t;
   scanDone = 0;
   if (scePthreadCreate(&t, NULL, scanWorker, NULL, "wifiScan") == 0) {
     scePthreadDetach(t);
-    scanning = true; surviveTimer = 0;
-  } else {
-    remove(GUARD);
-    restore();
-  }
+    scanning = true;
+  } else restore();
 }
 
-// once per frame: collect results, then clear the guard after 5 more seconds of running
+// once per frame: collect results
 static bool stepScan() {
   if (scanning && __atomic_load_n(&scanDone, __ATOMIC_ACQUIRE)) {
     scanning = false; scanAge = 0;
@@ -424,12 +418,7 @@ static bool stepScan() {
       scanned = true;
     }
     restore();
-    surviveTimer = 300;
     return true;
-  }
-  if (surviveTimer && !--surviveTimer && elevate()) {
-    remove(GUARD);
-    restore();
   }
   return false;
 }
@@ -722,16 +711,6 @@ int main() {
   }
 
   sceNetCtlInit();
-  bool autoScan = false;
-  if (ready && elevate()) {
-    FILE *g = fopen(GUARD, "r");
-    if (g) {
-      fclose(g);
-      tone = 2;
-      snprintf(msg, sizeof(msg), "Last scan did not finish cleanly, so auto-scan is off. R1 turns it back on.");
-    } else autoScan = true;
-    restore();
-  }
   int sel = 0, frame = 0;
   bool dirty = true, dnsUnsaved = false;
   uint32_t prev = 0;
@@ -756,7 +735,7 @@ int main() {
     } else if (ready && (hit & ORBIS_PAD_BUTTON_R1)) {
       if (netStep) { tone = 2; snprintf(msg, sizeof(msg), "Still switching networks. Try again in a moment."); }
       else if (store.count >= MAXP) { tone = 2; snprintf(msg, sizeof(msg), "List full. Delete one first."); }
-      else { screen = 1; listSel = 0; buildNearby(); autoScan = true; startScan(); }
+      else { screen = 1; listSel = 0; buildNearby(); startScan(); }
       dirty = true; hit = 0;
     }
     if (!screen && ready && (hit & ORBIS_PAD_BUTTON_L1) && store.count) {
@@ -834,7 +813,7 @@ int main() {
 
     if (netStep) { int before = netStep; stepRestart(); if (netStep != before) { dirty = true; if (!netStep) scanAge = 3600; } }
     // scan shortly after opening, then about once a minute
-    if (autoScan && !netStep && !scanning && !surviveTimer && (frame == 60 || ++scanAge >= 3600)) startScan();
+    if (ready && !netStep && !scanning && (frame == 60 || ++scanAge >= 3600)) startScan();
     { int before = revert, was = screen; stepRevert(screen); if (before != revert || was != screen) dirty = true; }
     if (retryPrompt) {  // wrong password: reopen the keyboard with what was typed
       retryPrompt = false;
