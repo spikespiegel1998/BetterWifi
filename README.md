@@ -8,7 +8,6 @@ Save several Wi-Fi networks on a PS4 running GoldHEN and switch between them.
 - Save up to 10 networks, including IP, DNS and proxy settings
 - Give saved networks your own names
 - Star favorites to pin them to the top
-- Type a new password on your phone by scanning a QR code
 - Signal bars and 2.4 / 5 GHz labels from a live scan
 - Add a WPA/WPA2 network from the app with an on-screen keyboard
 - Goes back to the previous network if a connection fails
@@ -43,9 +42,7 @@ Save several Wi-Fi networks on a PS4 running GoldHEN and switch between them.
 | L1 | Rename the selected network |
 | R1 | Add a network |
 
-On the keyboard: L3 capitals, R3 symbols, L2 show/hide, R2 type on your phone, Options connect.
-
-**Phone typing** needs the PS4 already connected to a network your phone is on (a phone hotspot works as a go-between). The password travels over that local network unencrypted, so use a network you trust. The page only runs while its screen is open.
+On the keyboard: L3 capitals, R3 symbols, L2 show/hide, Options connect.
 
 ## Known limits
 - No open, hidden, WEP or username-based (enterprise) networks from the app. Set those up in PS4 Settings, then press Square.
@@ -58,7 +55,6 @@ Install the [OpenOrbis PS4 Toolchain](https://github.com/OpenOrbis/OpenOrbis-PS4
 - [OpenOrbis](https://github.com/OpenOrbis): toolchain and graphics sample code (GPL-3.0)
 - [GoldHEN](https://github.com/GoldHEN/GoldHEN_Plugins_SDK): syscall interface (MIT)
 - [oct0xor](https://github.com/oct0xor/ps4_registry_editor): PS4 registry key IDs
-- [Nayuki](https://github.com/nayuki/QR-Code-generator): QR code generator (MIT)
 - Gontserrat font (SIL Open Font License)
 
 Built with help from Claude, an AI model by Anthropic.

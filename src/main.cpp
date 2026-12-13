@@ -10,7 +10,6 @@
 #include <orbis/NetCtl.h>
 #include "graphics.h"
 #include "ui.h"
-#include "phone.h"
 std::stringstream debugLogStream;
 
 extern "C" int orbis_syscall(int num, ...);
@@ -584,14 +583,11 @@ static void render(int sel) {
 static int screen = 0, listSel = 0, kbRow = 1, kbCol = 0, kbPage = 0;
 static bool kbShift = false, kbShow = true;
 static char editName[NICKLEN + 1] = "", editSsid[33] = "";
-static char phoneUrl[64] = "";
-static unsigned frameSeed = 0;
 
 static void renderScreen(int sel) {
   if (screen == 1) drawNearby(nearby, nearbyCount, listSel, scanning ? 1 : 0);
   else if (screen == 2) drawKeyboard(joinSsid, pass, kbRow, kbCol, kbPage, kbShift, kbShow, tone == 2 ? msg : "");
   else if (screen == 3) drawConnecting(revert == 2 ? "Reconnecting to" : "Connecting to", nickOf(revert == 2 ? target : joinSsid));
-  else if (screen == 5) drawPhone(joinSsid, phoneUrl);
   else if (screen == 4) drawKeyboard(editSsid, editName, kbRow, kbCol, kbPage, kbShift, true, "", true);
   else render(sel);
 }
@@ -605,27 +601,8 @@ static void startConnect() {
     if (ok) screen = 3;
   }
 }
-static void openPhone() {
-  if (netStep) { tone = 2; snprintf(msg, sizeof(msg), "Still switching networks. Try again in a moment."); return; }
-  pollNet();
-  phoneUrl[0] = 0;
-  if (liveIp[0] && phoneStart(frameSeed)) snprintf(phoneUrl, sizeof(phoneUrl), "http://%s:%d/?k=%u", liveIp, PHONEPORT, phoneCode);
-  screen = 5;
-}
-// once per frame while the phone screen is up
-static bool stepPhone() {
-  if (screen != 5 || !phoneStep(joinSsid, pass)) return false;
-  screen = 2; tone = 0;
-  startConnect();
-  return true;
-}
-
 static void addInput(uint32_t hit) {
   if (screen == 3) return;  // connecting: wait for the result
-  if (screen == 5) {
-    if (hit & ORBIS_PAD_BUTTON_CIRCLE) { phoneStop(); screen = 2; tone = 0; }
-    return;
-  }
   if (screen == 1) {
     if ((hit & ORBIS_PAD_BUTTON_UP) && listSel > 0) listSel--;
     if ((hit & ORBIS_PAD_BUTTON_DOWN) && listSel + 1 < nearbyCount) listSel++;
@@ -668,7 +645,6 @@ static void addInput(uint32_t hit) {
     return;
   }
   if (hit & ORBIS_PAD_BUTTON_L2) kbShow = !kbShow;
-  if (hit & ORBIS_PAD_BUTTON_R2) { openPhone(); return; }
   if (hit & ORBIS_PAD_BUTTON_CIRCLE) {
     memset(pass, 0, sizeof(pass));
     if (failedSsid[0]) {  // leaving a retry: go home, where Circle restores the old network
@@ -838,8 +814,6 @@ int main() {
     }
     // connecting screen ends only once there is a result (a failure reopens the keyboard above)
     if (screen == 3 && !netStep && !revert) { screen = 0; dirty = true; }
-    frameSeed += 1 + d.leftStick.x + d.leftStick.y * 257 + d.buttons;
-    if (stepPhone()) dirty = true;
     if (stepScan()) {
       dirty = true;
       if (screen == 1) { buildNearby(); if (listSel >= nearbyCount) listSel = nearbyCount ? nearbyCount - 1 : 0; }

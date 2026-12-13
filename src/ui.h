@@ -6,9 +6,6 @@
 #include <string.h>
 #include <stdio.h>
 #include <math.h>
-extern "C" {
-#include "qrcodegen.h"
-}
 
 #define W 1920
 #define H 1080
@@ -282,8 +279,7 @@ static void drawKeyboard(const char *ssid, const char *pass, int row, int col, i
       char k[2] = {kbChar(page, r, c, shift), 0};
       text(k, x + 65 - textWidth(k, 46) / 2, y + 68, 46, WHITE);
     }
-  if (error[0]) text(error, 220, 905, 30, 0xFF7B7B, 1250);
-  if (!rename) text("R2: type on your phone", 1700 - textWidth("R2: type on your phone", 28), 905, 28, ACC);
+  if (error[0]) text(error, 220, 905, 30, 0xFF7B7B, 1500);
   button(G_CROSS, 124, 965); text("Type", 162, 975, 28, DIM);
   button(G_SQUARE, 290, 965); text("Delete", 328, 975, 28, DIM);
   button(G_TRIANGLE, 488, 965); text("Space", 526, 975, 28, DIM);
@@ -293,30 +289,6 @@ static void drawKeyboard(const char *ssid, const char *pass, int row, int col, i
   if (!rename) text(show ? "L2: hide" : "L2: show", 1360, 975, 28, DIM);
   rrect(1540, 942, 280, 48, 24, ACC);
   text(rename ? "OPTIONS: save" : "OPTIONS: connect", 1560, 975, 26, WHITE);
-}
-
-static void drawPhone(const char *ssid, const char *url) {
-  const uint32_t CARD = 0x171E33, WHITE = 0xF4F6FF, DIM = 0x8B94B3;
-  background();
-  text("Type on your phone", 100, 130, 60, WHITE);
-  text(ssid, 102, 175, 28, DIM, 1700);
-  rrect(100, 230, 1720, 660, 32, CARD);
-  static uint8_t qr[qrcodegen_BUFFER_LEN_MAX], tmp[qrcodegen_BUFFER_LEN_MAX];
-  if (url[0] && qrcodegen_encodeText(url, tmp, qr, qrcodegen_Ecc_MEDIUM, 1, 10, qrcodegen_Mask_AUTO, true)) {
-    int n = qrcodegen_getSize(qr), m = 520 / (n + 4), side = m * (n + 4), x0 = 180, y0 = 560 - side / 2;
-    rrect(x0, y0, side, side, 12, 0xFFFFFF);
-    for (int y = 0; y < n; y++) for (int x = 0; x < n; x++)
-      if (qrcodegen_getModule(qr, x, y)) rrect(x0 + (x + 2) * m, y0 + (y + 2) * m, m, m, 0, 0x000000);
-    text("1. Connect your phone to the same network as the PS4", 780, 420, 36, WHITE);
-    text("2. Scan the code with your camera", 780, 500, 36, WHITE);
-    text("3. Type the password and tap Connect", 780, 580, 36, WHITE);
-    text("Or open this address:", 780, 690, 28, DIM);
-    text(url, 780, 740, 36, 0xFFC857);
-  } else {
-    text("Your phone can't reach the PS4 right now.", 180, 500, 44, WHITE);
-    text("Connect the PS4 to a saved network first, such as your phone's hotspot.", 180, 570, 32, DIM);
-  }
-  button(G_CIRCLE, 124, 1010); text("Back", 162, 1020, 28, DIM);
 }
 
 static void drawConnecting(const char *title, const char *ssid) {
