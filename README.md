@@ -4,8 +4,12 @@ Save several Wi-Fi networks on a PS4 running GoldHEN and switch between them.
 
 ![Main screen](screenshots/main.png)
 
+**Firmware:** tested on 12.50. A user reports it works on 14.02. One user on 13.52 reported their console shutting off; the cause isn't known yet.
+
 ## Features
-- Tells you when a newer release is on GitHub (it contacts GitHub once each time it opens; nothing is downloaded)
+- Tells you when a newer release is on GitHub (it contacts GitHub when it opens), and can download it to `/data/pkg/` for you to install
+- Forget a network: removes it from the list, and from the PS4 if that's the one it's set up on
+- nanoDNS preset (127.0.0.1) for people running the [nanoDNS](https://github.com/drakmor/nanoDNS) payload
 - Save up to 10 networks, including IP, DNS and proxy settings
 - Give saved networks your own names
 - Star favorites to pin them to the top
@@ -33,12 +37,13 @@ Save several Wi-Fi networks on a PS4 running GoldHEN and switch between them.
 ## Controls
 | Button | Action |
 |---|---|
-| Cross | Switch to the selected network |
+| Cross | Switch to the selected network. Right after Left / Right, sets that DNS on the current network |
 | Square | Save the network the PS4 is set up on now |
 | Triangle | Favorite / unfavorite |
 | Left / Right | Choose DNS preset |
 | R1 | Add a network |
-| Options | Open the menu: rename, apply DNS, set a custom primary and secondary DNS, undo, delete |
+| Options | Open the menu: rename, custom primary and secondary DNS, forget Wi-Fi |
+| R3 (click the right stick) | Check for updates, or download a newer one |
 
 On the keyboard: L3 capitals, R3 symbols, L2 show/hide, Options connect.
 

@@ -56,7 +56,7 @@ struct Store { uint32_t magic, count; Profile p[MAXP]; };
 #define UNDO  "/data/wifiprofiles_undo.bin"
 
 static Store store;
-static char msg[256] = "Press Square to save the network you are set up on now.";
+static char msg[256] = "";  // the message bar is hidden while this is empty
 static int tone = 0;
 static int netStep = 0, netTime = 0, netRc1 = 0, netRc2 = 0;
 static char target[40] = "";
@@ -170,6 +170,15 @@ static bool loadFile(const char *path, void *d, size_t n) {
   return ok;
 }
 
+// Suggest saving only when the PS4 is set up on a network that isn't in the list.
+// Needs elevated access.
+static void suggestSave() {
+  static Profile cur;
+  if (readCurrent(cur) || !ssidOf(cur)[0]) return;
+  for (uint32_t i = 0; i < store.count; i++) if (!strcmp(ssidOf(store.p[i]), ssidOf(cur))) return;
+  snprintf(msg, sizeof(msg), "Press Square to save the network you are set up on now.");
+}
+
 static void doSave(int &sel) {
   static Profile cur;
   int rc = readCurrent(cur);
@@ -200,8 +209,9 @@ static const Dns DNS[] = {
   {"Block PSN 2: Al-Azif", 1, "165.227.83.145", "192.241.221.79"},
   {"Block PSN 3: 45.56.67.85", 1, "45.56.67.85", "45.56.67.85"},
   {customName, 1, custom.p, custom.s},
+  {"nanoDNS (this PS4)", 1, "127.0.0.1", "127.0.0.1"},  // needs the nanoDNS payload running
 };
-#define CUSTOMDNS (NDNS - 1)
+#define CUSTOMDNS 5
 #define NDNS ((int)(sizeof(DNS)/sizeof(DNS[0])))
 #define DNSFILE "/data/wifiprofiles_dns.bin"
 static int dns = 0;
@@ -270,14 +280,14 @@ static void apply(const Profile &p) {
   failedSsid[0] = 0;
   memset(pass, 0, sizeof(pass));
   int err, fails = writeProfile(p, err);
-  if (fails) snprintf(msg, sizeof(msg), "%d settings failed (0x%08X). Undo it from Options.", fails, err);
+  if (fails) snprintf(msg, sizeof(msg), "%d settings failed (0x%08X). Switch to a saved network.", fails, err);
   else startRestart(ssidOf(p));
 }
 
 static void doSwitch(int sel) {
   static Profile cur;
   if (readCurrent(cur) || !saveFile(UNDO, &cur, sizeof(cur))) {
-    snprintf(msg, sizeof(msg), "Could not make undo backup. Nothing changed.");
+    snprintf(msg, sizeof(msg), "Could not back up your settings. Nothing changed.");
     return;
   }
   static Profile next;
@@ -295,7 +305,7 @@ static bool connectNew(const char *ssid, const char *pass) {
   if (n < 8 || n > 63) { tone = 2; snprintf(msg, sizeof(msg), "A Wi-Fi password is 8 to 63 characters."); return false; }
   // on a retry the PS4 is still set to the failed network: don't let it replace the backup
   if (readCurrent(cur) || (strcmp(cur.v[0].s, failedSsid) && !saveFile(UNDO, &cur, sizeof(cur)))) {
-    tone = 2; snprintf(msg, sizeof(msg), "Could not make undo backup. Nothing changed."); return false;
+    tone = 2; snprintf(msg, sizeof(msg), "Could not back up your settings. Nothing changed."); return false;
   }
   const int key = keyIndex(0x141E0400);
   const Profile *base = cur.v[0].s[0] && cur.v[key].s[0] ? &cur : NULL;
@@ -308,7 +318,7 @@ static bool connectNew(const char *ssid, const char *pass) {
   setKey(next, 0x141E0300, 0, "");
   useDns(next);
   int err, fails = writeProfile(next, err);
-  if (fails) { tone = 2; snprintf(msg, sizeof(msg), "%d settings failed (0x%08X). Undo it from Options.", fails, err); return false; }
+  if (fails) { tone = 2; snprintf(msg, sizeof(msg), "%d settings failed (0x%08X). Switch to a saved network.", fails, err); return false; }
   startRestart(ssid);
   pending = next;
   havePending = true;
@@ -332,12 +342,12 @@ static void doDns() {
   if (!dns) { snprintf(msg, sizeof(msg), "Pick a DNS with LEFT / RIGHT first."); return; }
   if (dns == CUSTOMDNS && !custom.p[0]) { snprintf(msg, sizeof(msg), "Set your custom DNS under Options first."); return; }
   if (readCurrent(cur) || !saveFile(UNDO, &cur, sizeof(cur))) {
-    snprintf(msg, sizeof(msg), "Could not make undo backup. Nothing changed.");
+    snprintf(msg, sizeof(msg), "Could not back up your settings. Nothing changed.");
     return;
   }
   useDns(cur);
   int err, fails = writeProfile(cur, err);
-  if (fails) snprintf(msg, sizeof(msg), "%d settings failed (0x%08X). Undo it from Options.", fails, err);
+  if (fails) snprintf(msg, sizeof(msg), "%d settings failed (0x%08X). Switch to a saved network.", fails, err);
   else startRestart(ssidOf(cur));
 }
 
@@ -517,7 +527,7 @@ static void stepRestart() {
       }
     } else if (netTime > 1200) {
       netStep = 0; tone = 2;
-      snprintf(msg, sizeof(msg), havePending ? "Could not connect to %s. Check the password, or choose Undo under Options."
+      snprintf(msg, sizeof(msg), havePending ? "Could not connect to %s. Check the password."
                                               : "Could not connect to %s. Toggle Connect to the Internet in Settings.", target);
       if (havePending) snprintf(failedSsid, sizeof(failedSsid), "%s", target);
       if (wasOnline) {
@@ -565,7 +575,61 @@ static void stepRevert(int &scr) {
   }
 }
 
+// If the PS4 is set up on this network, make the PS4 forget it too. The undo backup
+// is removed when it holds the same network. Needs elevated access.
+static bool forgetOnPs4(const char *ssid) {
+  static Profile cur, gone, old;
+  if (readCurrent(cur)) return false;
+  if (!strcmp(ssidOf(cur), ssid)) {
+    memset(&gone, 0, sizeof(gone));
+    setKey(gone, 0x141E0100, 0, "");  // name
+    setKey(gone, 0x141E0200, 0, "");  // security type
+    setKey(gone, 0x141E0300, 0, "");  // WEP key
+    setKey(gone, 0x141E0400, 0, "");  // password
+    int err;
+    if (writeProfile(gone, err)) return false;
+    liveDnsStale = true;
+    if (!strcmp(liveSsid, ssid)) sceNetCtlDisconnectIpcInt(0, 0, 0);
+  }
+  if (loadFile(UNDO, &old, sizeof(old)) && !strncmp(old.v[0].s, ssid, 32)) remove(UNDO);
+  if (!strcmp(failedSsid, ssid)) failedSsid[0] = 0;
+  return true;
+}
+
+// "Check for updates", or "Download" once a newer release is known
+static void updateAction() {
+  if (updJob != UPD_IDLE) { snprintf(msg, sizeof(msg), "Still talking to GitHub..."); return; }
+  if (!liveIp[0]) { tone = 2; snprintf(msg, sizeof(msg), "Connect to a network first."); return; }
+  bool get = updAvailable;
+  if (!updStart(get ? UPD_DOWNLOADING : UPD_CHECKING)) { tone = 2; snprintf(msg, sizeof(msg), "Could not start."); return; }
+  tone = 3;
+  snprintf(msg, sizeof(msg), get ? "Downloading %s..." : "Checking GitHub...", updTag);
+}
+
+static bool updManual = false;  // the person asked, so say what happened
+static bool stepUpdate() {
+  int r = updateStep(liveIp[0] && !netStep);
+  if (r == UPD_NONE) return false;
+  if (r == UPD_GOT || r == UPD_NOGET) {
+    char path[96];
+    bool ok = false;
+    if (r == UPD_GOT && elevate()) { ok = updSave(path, sizeof(path)); restore(); }
+    updDrop();
+    tone = ok ? 1 : 2;
+    if (ok) snprintf(msg, sizeof(msg), "Saved to %s. Close BetterWifi and install it with GoldHEN's Package Installer.", path);
+    else snprintf(msg, sizeof(msg), "Download failed (0x%08X, status %d).", updError, updStatus);
+  } else if (updManual) {
+    tone = r == UPD_NOCHECK ? 2 : 1;
+    if (r == UPD_NEWER) snprintf(msg, sizeof(msg), "%s is out. Click the right stick to download it.", updTag);
+    else if (r == UPD_LATEST) snprintf(msg, sizeof(msg), "You have the latest version (%s).", APP_VERSION);
+    else snprintf(msg, sizeof(msg), "Could not check GitHub (0x%08X, status %d).", updError, updStatus);
+  }
+  updManual = false;
+  return true;
+}
+
 static bool menuOpen = false, menuConfirm = false;
+static bool dnsMode = false;  // Left/Right was just used, so Cross sets the DNS instead of switching
 static int menuSel = 0;
 static char dnsText[2][16];
 static int dnsField = 0, dnsKey = 0;
@@ -602,10 +666,35 @@ static void render(int sel) {
     u.dns2 = manual ? p.v[d2].s : "Automatic";
     if (sel == u.connected && liveDns1[0]) { u.dns1 = liveDns1; u.dns2 = liveDns2; u.inUse = 1; }
   }
-  u.update = updateNote();
-  u.dnsChoice = DNS[dns].name; u.msg = msg; u.tone = tone;
+  u.update = updNote;
+  u.updateReady = updAvailable;
+  u.dnsChoice = DNS[dns].name; u.dnsMode = dnsMode; u.msg = msg; u.tone = tone;
   u.menu = menuOpen; u.menuSel = menuSel; u.menuConfirm = menuConfirm;
   drawUi(u);
+}
+
+#define FADE_FRAMES 30
+// Called once per frame. Returns 1 while the bar is fading, 2 when it has just gone.
+// Messages stay while something is in progress; problems and long ones stay longer.
+static int stepMessage(bool busy) {
+  static char shown[sizeof(msg)];
+  static int age = 0;
+  if (strcmp(shown, msg) || busy) {
+    snprintf(shown, sizeof(shown), "%s", msg);
+    age = 0;
+    barAlpha = 255;
+    return 0;
+  }
+  if (!msg[0]) return 0;
+  const int hold = (tone == 2 || strlen(msg) > 60) ? 60 * 8 : 60 * 4;
+  if (++age <= hold) return 0;
+  if (age < hold + FADE_FRAMES) {
+    barAlpha = 255 * (hold + FADE_FRAMES - age) / FADE_FRAMES;
+    return 1;
+  }
+  msg[0] = shown[0] = 0;
+  barAlpha = 255;
+  return 2;
 }
 
 static int screen = 0, listSel = 0, kbRow = 1, kbCol = 0, kbPage = 0;
@@ -633,7 +722,7 @@ static void startConnect() {
 // The Options panel on the home screen. It takes the pad while open and hands the
 // chosen action back as the button bit that the home screen code already handles.
 static uint32_t menuInput(uint32_t hit) {
-  const uint32_t PASS = ORBIS_PAD_BUTTON_CROSS | ORBIS_PAD_BUTTON_SQUARE | ORBIS_PAD_BUTTON_R1 | ORBIS_PAD_BUTTON_UP |
+  const uint32_t PASS = ORBIS_PAD_BUTTON_CROSS | ORBIS_PAD_BUTTON_SQUARE | ORBIS_PAD_BUTTON_R1 | ORBIS_PAD_BUTTON_R3 | ORBIS_PAD_BUTTON_UP |
                         ORBIS_PAD_BUTTON_DOWN | ORBIS_PAD_BUTTON_LEFT | ORBIS_PAD_BUTTON_RIGHT;
   if (!menuOpen) {
     if (hit & ORBIS_PAD_BUTTON_OPTIONS) { menuOpen = true; menuSel = store.count ? 0 : 1; menuConfirm = false; return 0; }
@@ -641,15 +730,14 @@ static uint32_t menuInput(uint32_t hit) {
     return (hit & PASS) | (hit & ORBIS_PAD_BUTTON_TRIANGLE ? ORBIS_PAD_BUTTON_R2 : 0);
   }
   if (hit & (ORBIS_PAD_BUTTON_CIRCLE | ORBIS_PAD_BUTTON_OPTIONS)) { menuOpen = menuConfirm = false; return 0; }
-  if (hit & ORBIS_PAD_BUTTON_UP) { menuSel = (menuSel + 4) % 5; menuConfirm = false; }
-  if (hit & ORBIS_PAD_BUTTON_DOWN) { menuSel = (menuSel + 1) % 5; menuConfirm = false; }
-  if (!(hit & ORBIS_PAD_BUTTON_CROSS)) return menuSel == 1 ? hit & (ORBIS_PAD_BUTTON_LEFT | ORBIS_PAD_BUTTON_RIGHT) : 0;
-  // rename, apply DNS, custom DNS, undo, delete
-  static const uint32_t ACT[5] = {ORBIS_PAD_BUTTON_L1, ORBIS_PAD_BUTTON_OPTIONS, ORBIS_PAD_BUTTON_L2,
-                                  ORBIS_PAD_BUTTON_CIRCLE, ORBIS_PAD_BUTTON_TRIANGLE};
-  if (!store.count && (menuSel == 0 || menuSel == 4)) return 0;  // needs a saved network
+  if (hit & ORBIS_PAD_BUTTON_UP) { menuSel = (menuSel + 2) % 3; menuConfirm = false; }
+  if (hit & ORBIS_PAD_BUTTON_DOWN) { menuSel = (menuSel + 1) % 3; menuConfirm = false; }
+  if (!(hit & ORBIS_PAD_BUTTON_CROSS)) return 0;
+  // rename, custom DNS, forget
+  static const uint32_t ACT[3] = {ORBIS_PAD_BUTTON_L1, ORBIS_PAD_BUTTON_L2, ORBIS_PAD_BUTTON_TRIANGLE};
+  if (!store.count && (menuSel == 0 || menuSel == 2)) return 0;  // needs a saved network
   if (netStep) { tone = 2; snprintf(msg, sizeof(msg), "Still switching networks. Try again in a moment."); return 0; }
-  if (menuSel == 4 && !menuConfirm) menuConfirm = true;  // stays open for the second press
+  if (menuSel == 2 && !menuConfirm) menuConfirm = true;  // stays open for the second press
   else menuOpen = menuConfirm = false;
   return ACT[menuSel];
 }
@@ -686,9 +774,18 @@ static void dnsInput(uint32_t hit) {
   nameCustom();
   dns = CUSTOMDNS;
   bool ok = saveFile(CUSTOMFILE, &custom, sizeof(custom)) && saveFile(DNSFILE, &dns, sizeof(dns));
+  screen = 0; tone = ok ? 0 : 2;
+  if (ok) doDns();
+  else snprintf(msg, sizeof(msg), "FAILED to save the custom DNS.");
   restore();
-  screen = 0; tone = ok ? 1 : 2;
-  snprintf(msg, sizeof(msg), ok ? "Custom DNS saved. Pick Apply DNS to use it now." : "FAILED to save the custom DNS.");
+}
+
+// what Cross does on the home screen; needs elevated access
+static void pressCross(int sel) {
+  if (!dnsMode) { if (store.count) doSwitch(sel); return; }
+  dnsMode = false;
+  if (dns == CUSTOMDNS && !custom.p[0]) openDnsEntry();  // nothing to set yet: type it first
+  else doDns();
 }
 
 static void addInput(uint32_t hit) {
@@ -738,9 +835,9 @@ static void addInput(uint32_t hit) {
   if (hit & ORBIS_PAD_BUTTON_L2) kbShow = !kbShow;
   if (hit & ORBIS_PAD_BUTTON_CIRCLE) {
     memset(pass, 0, sizeof(pass));
-    if (failedSsid[0]) {  // leaving a retry: go home, where Circle restores the old network
+    if (failedSsid[0]) {  // leaving a retry: go home, where a saved network can be picked
       screen = 0; tone = 2;
-      snprintf(msg, sizeof(msg), "%s did not connect. Choose Undo under Options to go back.", failedSsid);
+      snprintf(msg, sizeof(msg), "%s did not connect. Pick a saved network to switch back.", failedSsid);
     } else { tone = 0; screen = 1; }
   }
   if (hit & ORBIS_PAD_BUTTON_OPTIONS) startConnect();
@@ -786,6 +883,7 @@ int main() {
     custom.p[15] = custom.s[15] = 0;
     nameCustom();
     if (!loadFile(DNSFILE, &dns, sizeof(dns)) || dns < 0 || dns >= NDNS) dns = 0;
+    suggestSave();
     restore();
   }
 
@@ -808,6 +906,8 @@ int main() {
     } else { heldDir = d.buttons & DPAD; heldFor = 0; }
     if (screen) menuOpen = menuConfirm = false;
     else if (ready && hit) { dirty = true; hit = menuInput(hit); if (!menuConfirm) confirmDelete = false; }
+    // anything but Left, Right and Cross puts Cross back to "Switch"
+    if (screen || menuOpen || (hit & ~(ORBIS_PAD_BUTTON_LEFT | ORBIS_PAD_BUTTON_RIGHT | ORBIS_PAD_BUTTON_CROSS))) dnsMode = false;
     if (screen) {
       if (hit) { dirty = true; addInput(hit); }
       hit = 0;
@@ -843,6 +943,11 @@ int main() {
       }
       dirty = true; hit = 0;
     }
+    if (!screen && !menuOpen && ready && (hit & ORBIS_PAD_BUTTON_R3)) {
+      if (netStep) { tone = 2; snprintf(msg, sizeof(msg), "Still switching networks. Try again in a moment."); }
+      else { updManual = !updAvailable; updateAction(); }
+      dirty = true; hit = 0;
+    }
     // while restarting, only moving around and picking a DNS are allowed
     if (netStep) hit &= ORBIS_PAD_BUTTON_UP | ORBIS_PAD_BUTTON_DOWN | ORBIS_PAD_BUTTON_LEFT | ORBIS_PAD_BUTTON_RIGHT;
     if (hit) { dirty = true; if (!netStep) tone = 0; }
@@ -853,6 +958,7 @@ int main() {
       if (hit & (ORBIS_PAD_BUTTON_LEFT | ORBIS_PAD_BUTTON_RIGHT)) {
         dns = (dns + (hit & ORBIS_PAD_BUTTON_RIGHT ? 1 : NDNS - 1)) % NDNS;
         dnsUnsaved = true;
+        dnsMode = dns != 0;  // "As saved in profile" has nothing to set
       }
     }
     // write the DNS choice once nothing else is using elevated access
@@ -861,23 +967,23 @@ int main() {
       restore();
       dnsUnsaved = false;
     }
-    const uint32_t ACTIONS = ORBIS_PAD_BUTTON_CROSS | ORBIS_PAD_BUTTON_SQUARE | ORBIS_PAD_BUTTON_CIRCLE |
-                             ORBIS_PAD_BUTTON_TRIANGLE | ORBIS_PAD_BUTTON_OPTIONS;
+    const uint32_t ACTIONS = ORBIS_PAD_BUTTON_CROSS | ORBIS_PAD_BUTTON_SQUARE | ORBIS_PAD_BUTTON_TRIANGLE;
     if (ready && (hit & ACTIONS) && elevate()) {
-      if (hit & ORBIS_PAD_BUTTON_OPTIONS) doDns();
       if (hit & ORBIS_PAD_BUTTON_SQUARE) doSave(sel);
-      if ((hit & ORBIS_PAD_BUTTON_CROSS) && store.count) doSwitch(sel);
-      if (hit & ORBIS_PAD_BUTTON_CIRCLE) {
-        static Profile u;
-        if (loadFile(UNDO, &u, sizeof(u))) { apply(u); undoing = true; }
-        else snprintf(msg, sizeof(msg), "Nothing to undo.");
-      }
+      if (hit & ORBIS_PAD_BUTTON_CROSS) pressCross(sel);
       if ((hit & ORBIS_PAD_BUTTON_TRIANGLE) && store.count) {
         if (!confirmDelete) {
           confirmDelete = true;
-          snprintf(msg, sizeof(msg), "Select Delete again to remove %s", nickOf(ssidOf(store.p[sel])));
+          snprintf(msg, sizeof(msg), "Select Forget Wi-Fi again to remove %s", nickOf(ssidOf(store.p[sel])));
         } else {
-          setNick(ssidOf(store.p[sel]), "");
+          char name[33], shown[33];
+          snprintf(name, sizeof(name), "%s", ssidOf(store.p[sel]));
+          snprintf(shown, sizeof(shown), "%s", nickOf(name));
+          if (!forgetOnPs4(name)) {
+            confirmDelete = false; tone = 2;
+            snprintf(msg, sizeof(msg), "The PS4 would not forget %s. Nothing was removed.", shown);
+          } else {
+          setNick(name, "");
           saveFile(NICKFILE, &nicks, sizeof(nicks));
           setFav(ssidOf(store.p[sel]), false);
           saveFile(FAVFILE, &favs, sizeof(favs));
@@ -885,7 +991,11 @@ int main() {
           store.count--;
           if (sel && sel >= (int)store.count) sel--;
           confirmDelete = false;
-          snprintf(msg, sizeof(msg), saveFile(STORE, &store, sizeof(store)) ? "Deleted." : "FAILED to write file.");
+          bool ok = saveFile(STORE, &store, sizeof(store));
+          tone = ok ? 1 : 2;
+          snprintf(msg, sizeof(msg), ok ? "Forgot %s" : "FAILED to write file while forgetting %s", shown);
+          pollNet();
+          }
         }
       }
       restore();
@@ -909,11 +1019,15 @@ int main() {
     }
     if (!netStep && frame % 120 == 0) { pollNet(); dirty = true; }
     if (ready && liveDnsStale && netStep < 2 && elevate()) { readLiveDns(); restore(); dirty = true; }
-    if (updateStep(liveIp[0] && !netStep)) dirty = true;
+    if (!netStep && stepUpdate()) dirty = true;
+    // messages fade away on the home screen ("GoldHEN not detected" stays)
+    int fade = ready && !screen ? stepMessage(netStep || revert || updJob != UPD_IDLE) : 0;
+    if (fade == 2) dirty = true;
     if (dirty) { renderScreen(sel); dirty = false; }
+    else if (fade == 1) fadeBar();
     if (screen == 3) drawSpinner(frame, 914, 602);
     else if (screen == 1) { if (scanning) drawScanDots(frame, nearbyCount); }
-    else if ((netStep || scanning) && screen == 0) drawSpinner(frame, 1712, 896);
+    else if ((netStep || updJob == UPD_DOWNLOADING) && screen == 0 && msg[0]) drawSpinner(frame, 1712, 896);
     memcpy(scene->Back(), canvas, sizeof(canvas));
 
     scene->SubmitFlip(frame);

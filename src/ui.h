@@ -118,6 +118,20 @@ static void star(int cx, int cy, bool filled) {
     }
 }
 
+// The message bar can fade out: keep the strip with and without it, and mix the two.
+#define BAR_Y 884
+#define BAR_H 68
+static uint32_t barUnder[W * BAR_H], barOver[W * BAR_H];
+static int barAlpha = 255;  // 255 = fully visible
+static void fadeBar() {
+  for (int i = 0; i < W * BAR_H; i++) {
+    uint32_t a = barUnder[i], b = barOver[i], out = 0x80000000u;
+    for (int s = 0; s <= 16; s += 8)
+      out |= ((((a >> s) & 255) * (255 - barAlpha) + ((b >> s) & 255) * barAlpha) / 255) << s;
+    canvas[BAR_Y * W + i] = out;
+  }
+}
+
 struct UiState {
   int bands[10];
   int fav[10];
@@ -134,6 +148,8 @@ struct UiState {
   int menu, menuSel, menuConfirm;      // the Options panel
   int inUse;                           // dns1 / dns2 are what the console is using now
   const char *update;                  // notice about a newer release, or ""
+  int updateReady;                     // a newer release can be downloaded
+  int dnsMode;                         // Cross sets the DNS instead of switching
 };
 
 static void drawUi(const UiState &u) {
@@ -194,46 +210,54 @@ static void drawUi(const UiState &u) {
     }
   }
   rrect(1185, 670, 600, 130, 22, 0x0E1326);
-  text("DNS TO USE WHEN SWITCHING", 1215, 712, 22, DIM);
+  text("DNS  (LEFT / RIGHT)", 1215, 712, 22, DIM);
   text("<", 1215, 770, 36, ACC);
   text(u.dnsChoice, 1255, 767, 27, WHITE, 480);
   text(">", 1745, 770, 36, ACC);
 
   uint32_t tone = u.tone == 1 ? GOOD : u.tone == 2 ? 0xFF7B7B : u.tone == 3 ? 0xFFC857 : ACC;
-  rrect(100, 884, 1720, 68, 20, CARD);
-  rrect(120, 900, 8, 36, 4, tone);
-  text(u.msg, 152, 929, 28, WHITE, 1540);
+  if (u.msg[0]) {
+    memcpy(barUnder, canvas + BAR_Y * W, sizeof(barUnder));
+    rrect(100, 884, 1720, 68, 20, CARD);
+    rrect(120, 900, 8, 36, 4, tone);
+    text(u.msg, 152, 929, 28, WHITE, 1540);
+    memcpy(barOver, canvas + BAR_Y * W, sizeof(barOver));
+    if (barAlpha < 255) fadeBar();
+  }
 
   if (u.menu) {
-    const char *item[5] = {"Rename", "Apply DNS now", "Set custom DNS", "Undo last change",
-                           u.menuConfirm ? "Press again to delete" : "Delete"};
+    const char *item[3] = {"Rename", "Custom DNS",
+                           u.menuConfirm ? "Press again to forget" : "Forget Wi-Fi"};
     rrect(1150, 230, 670, 600, 28, 0x222B45);
     text(u.count ? u.names[u.sel] : "Options", 1195, 292, 36, WHITE, 580);
-    char now[96];
-    snprintf(now, sizeof(now), "DNS: %s%s", u.dnsChoice, u.menuSel == 1 ? "   < >" : "");
-    text(now, 1197, 326, 22, DIM, 580);
-    for (int i = 0; i < 5; i++) {
+    for (int i = 0; i < 3; i++) {
       int y = 344 + i * 90;
-      bool s = i == u.menuSel, off = !u.count && (i == 0 || i == 4);
+      bool s = i == u.menuSel, off = !u.count && (i == 0 || i == 2);
       if (s) rrect(1175, y, 620, 76, 18, ACC);
-      text(item[i], 1205, y + 49, 32, off ? DIM : i == 4 && !s ? 0xFF7B7B : WHITE, 560);
+      text(item[i], 1205, y + 49, 32, off ? DIM : i == 2 && !s ? 0xFF7B7B : WHITE, 560);
     }
     button(G_CROSS, 124, 1010); text("Select", 162, 1020, 28, DIM);
     button(G_CIRCLE, 340, 1010); text("Close", 378, 1020, 28, DIM);
     return;
   }
-  const char *hint[3] = {"Switch", "Save current", u.count && u.fav[u.sel] ? "Unfavorite" : "Favorite"};
+  const char *hint[3] = {u.dnsMode ? "Set DNS" : "Switch", "Save current", u.count && u.fav[u.sel] ? "Unfavorite" : "Favorite"};
   for (int i = 0, x = 124; i < 3; i++) {  // cross, square, triangle
     button((Glyph)i, x, 1010);
     text(hint[i], x + 38, 1020, 28, DIM);
-    x += 38 + textWidth(hint[i], 28) + 70;
+    x += 38 + textWidth(hint[i], 28) + 56;
   }
-  rrect(1265, 986, 76, 48, 24, 0x222B45);
-  text("R1", 1303 - textWidth("R1", 24) / 2, 1019, 24, WHITE);
-  text("Add network", 1355, 1020, 28, DIM);
-  rrect(1610, 986, 130, 48, 24, 0x222B45);
-  text("OPTIONS", 1675 - textWidth("OPTIONS", 22) / 2, 1018, 22, WHITE);
-  text("More", 1752, 1020, 28, DIM);
+  const char *key[3] = {"R1", "OPTIONS", "R3"};
+  const char *does[3] = {"Add network", "More", u.updateReady ? "Download update" : "Updates"};
+  const int box[3] = {76, 130, 76};
+  int x = 1820;
+  for (int i = 2; i >= 0; i--) x -= box[i] + 14 + textWidth(does[i], 28) + (i ? 40 : 0);
+  for (int i = 0; i < 3; i++) {
+    int size = i == 1 ? 22 : 24;
+    rrect(x, 986, box[i], 48, 24, i == 2 && u.updateReady ? 0x4F7DFF : 0x222B45);
+    text(key[i], x + box[i] / 2 - textWidth(key[i], size) / 2, i == 1 ? 1018 : 1019, size, WHITE);
+    text(does[i], x + box[i] + 14, 1020, 28, DIM);
+    x += box[i] + 14 + textWidth(does[i], 28) + 40;
+  }
 }
 
 // three pulsing dots at the right end of the message bar; cheap enough for every frame
@@ -318,7 +342,7 @@ static void drawDnsEntry(const char *first, const char *second, int field, int k
   const uint32_t CARD = 0x171E33, ACC = 0x4F7DFF, WHITE = 0xF4F6FF, DIM = 0x8B94B3;
   background();
   text("Custom DNS", 100, 130, 60, WHITE);
-  text("Saved as a choice you can apply to any network", 102, 175, 28, DIM);
+  text("Applies to your current network, and is remembered as a choice", 102, 175, 28, DIM);
   const char *label[2] = {"PRIMARY", "SECONDARY (OPTIONAL)"}, *val[2] = {first, second};
   for (int i = 0; i < 2; i++) {
     int y = 250 + i * 200;
@@ -339,7 +363,7 @@ static void drawDnsEntry(const char *first, const char *second, int field, int k
   button(G_SQUARE, 290, 965); text("Delete", 328, 975, 28, DIM);
   button(G_TRIANGLE, 488, 965); text("Other box", 526, 975, 28, DIM);
   button(G_CIRCLE, 740, 965); text("Cancel", 778, 975, 28, DIM);
-  text("OPTIONS: save", 1560, 975, 26, WHITE);
+  text("OPTIONS: apply", 1560, 975, 26, WHITE);
 }
 
 static void drawConnecting(const char *title, const char *ssid) {
