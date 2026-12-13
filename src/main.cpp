@@ -10,6 +10,7 @@
 #include <orbis/NetCtl.h>
 #include "graphics.h"
 #include "ui.h"
+#include "phone.h"
 std::stringstream debugLogStream;
 
 extern "C" int orbis_syscall(int num, ...);
@@ -72,6 +73,34 @@ static void restore() {  // and undo it once the last user is done
 }
 
 static const char *ssidOf(const Profile &p) { return p.v[0].s; }
+
+// Favorites are kept by network name in their own file, and listed first.
+#define FAVFILE "/data/wifiprofiles_fav.bin"
+struct Favs { uint32_t magic; char ssid[MAXP][33]; };
+static Favs favs;
+static bool isFav(const char *ssid) {
+  for (int i = 0; i < MAXP; i++) if (favs.ssid[i][0] && !strcmp(favs.ssid[i], ssid)) return true;
+  return false;
+}
+static void setFav(const char *ssid, bool on) {
+  for (int i = 0; i < MAXP; i++) if (!strcmp(favs.ssid[i], ssid)) memset(favs.ssid[i], 0, 33);
+  for (int i = 0; on && i < MAXP; i++)
+    if (!favs.ssid[i][0]) { snprintf(favs.ssid[i], 33, "%s", ssid); break; }
+}
+// move favorites to the top, keeping the order otherwise; returns where entry "sel" went
+static int sortFavs(int sel) {
+  int top = 0;
+  for (int i = 0; i < (int)store.count; i++) {
+    if (!isFav(ssidOf(store.p[i]))) continue;
+    static Profile t;
+    t = store.p[i];
+    memmove(&store.p[top + 1], &store.p[top], (i - top) * sizeof(Profile));
+    store.p[top] = t;
+    if (sel == i) sel = top; else if (sel >= top && sel < i) sel++;
+    top++;
+  }
+  return sel;
+}
 
 // Nicknames live in their own file, so the saved networks file is unchanged.
 #define NICKFILE "/data/wifiprofiles_names.bin"
@@ -522,6 +551,7 @@ static void render(int sel) {
   u.count = store.count; u.sel = sel; u.connected = -1;
   for (uint32_t i = 0; i < store.count; i++) {
     u.names[i] = nickOf(ssidOf(store.p[i]));
+    u.fav[i] = isFav(ssidOf(store.p[i]));
     if (liveIp[0] && !strcmp(liveSsid, ssidOf(store.p[i]))) u.connected = i;
   }
   u.ssid = liveSsid; u.ip = liveIp;
@@ -554,18 +584,48 @@ static void render(int sel) {
 static int screen = 0, listSel = 0, kbRow = 1, kbCol = 0, kbPage = 0;
 static bool kbShift = false, kbShow = true;
 static char editName[NICKLEN + 1] = "", editSsid[33] = "";
+static char phoneUrl[64] = "";
+static unsigned frameSeed = 0;
 
 static void renderScreen(int sel) {
   if (screen == 1) drawNearby(nearby, nearbyCount, listSel, scanning ? 1 : 0);
   else if (screen == 2) drawKeyboard(joinSsid, pass, kbRow, kbCol, kbPage, kbShift, kbShow, tone == 2 ? msg : "");
   else if (screen == 3) drawConnecting(revert == 2 ? "Reconnecting to" : "Connecting to", nickOf(revert == 2 ? target : joinSsid));
+  else if (screen == 5) drawPhone(joinSsid, phoneUrl);
   else if (screen == 4) drawKeyboard(editSsid, editName, kbRow, kbCol, kbPage, kbShift, true, "", true);
   else render(sel);
 }
 
 // input for the two "add network" screens
+static void startConnect() {
+  if (netStep) { tone = 2; snprintf(msg, sizeof(msg), "Still switching networks. Try again in a moment."); }
+  else if (elevate()) {
+    bool ok = connectNew(joinSsid, pass);
+    restore();
+    if (ok) screen = 3;
+  }
+}
+static void openPhone() {
+  if (netStep) { tone = 2; snprintf(msg, sizeof(msg), "Still switching networks. Try again in a moment."); return; }
+  pollNet();
+  phoneUrl[0] = 0;
+  if (liveIp[0] && phoneStart(frameSeed)) snprintf(phoneUrl, sizeof(phoneUrl), "http://%s:%d/?k=%u", liveIp, PHONEPORT, phoneCode);
+  screen = 5;
+}
+// once per frame while the phone screen is up
+static bool stepPhone() {
+  if (screen != 5 || !phoneStep(joinSsid, pass)) return false;
+  screen = 2; tone = 0;
+  startConnect();
+  return true;
+}
+
 static void addInput(uint32_t hit) {
   if (screen == 3) return;  // connecting: wait for the result
+  if (screen == 5) {
+    if (hit & ORBIS_PAD_BUTTON_CIRCLE) { phoneStop(); screen = 2; tone = 0; }
+    return;
+  }
   if (screen == 1) {
     if ((hit & ORBIS_PAD_BUTTON_UP) && listSel > 0) listSel--;
     if ((hit & ORBIS_PAD_BUTTON_DOWN) && listSel + 1 < nearbyCount) listSel++;
@@ -608,6 +668,7 @@ static void addInput(uint32_t hit) {
     return;
   }
   if (hit & ORBIS_PAD_BUTTON_L2) kbShow = !kbShow;
+  if (hit & ORBIS_PAD_BUTTON_R2) { openPhone(); return; }
   if (hit & ORBIS_PAD_BUTTON_CIRCLE) {
     memset(pass, 0, sizeof(pass));
     if (failedSsid[0]) {  // leaving a retry: go home, where Circle restores the old network
@@ -615,14 +676,7 @@ static void addInput(uint32_t hit) {
       snprintf(msg, sizeof(msg), "%s did not connect. Press Circle to go back to your previous network.", failedSsid);
     } else { tone = 0; screen = 1; }
   }
-  if (hit & ORBIS_PAD_BUTTON_OPTIONS) {
-    if (netStep) { tone = 2; snprintf(msg, sizeof(msg), "Still switching networks. Try again in a moment."); }
-    else if (elevate()) {
-      bool ok = connectNew(joinSsid, pass);
-      restore();
-      if (ok) screen = 3;
-    }
-  }
+  if (hit & ORBIS_PAD_BUTTON_OPTIONS) startConnect();
 }
 
 int main() {
@@ -653,6 +707,12 @@ int main() {
       nicks.magic = MAGIC;
     }
     for (int i = 0; i < MAXP; i++) nicks.e[i].ssid[32] = nicks.e[i].name[NICKLEN] = 0;
+    if (!loadFile(FAVFILE, &favs, sizeof(favs)) || favs.magic != MAGIC) {
+      memset(&favs, 0, sizeof(favs));
+      favs.magic = MAGIC;
+    }
+    for (int i = 0; i < MAXP; i++) favs.ssid[i][32] = 0;
+    sortFavs(0);
     if (!loadFile(DNSFILE, &dns, sizeof(dns)) || dns < 0 || dns >= NDNS) dns = 0;
     restore();
   }
@@ -703,6 +763,21 @@ int main() {
       }
       dirty = true; hit = 0;
     }
+    if (!screen && ready && (hit & ORBIS_PAD_BUTTON_R2) && store.count) {
+      if (netStep) { tone = 2; snprintf(msg, sizeof(msg), "Still switching networks. Try again in a moment."); }
+      else if (elevate()) {
+        char name[33];
+        snprintf(name, sizeof(name), "%s", ssidOf(store.p[sel]));
+        bool on = !isFav(name);
+        setFav(name, on);
+        sel = sortFavs(sel);
+        bool ok = saveFile(FAVFILE, &favs, sizeof(favs)) && saveFile(STORE, &store, sizeof(store));
+        restore();
+        tone = ok ? 1 : 2;
+        snprintf(msg, sizeof(msg), !ok ? "FAILED to save favorite %s" : on ? "%s is now a favorite" : "%s removed from favorites", nickOf(name));
+      }
+      dirty = true; hit = 0;
+    }
     // while restarting, only moving around and picking a DNS are allowed
     if (netStep) hit &= ORBIS_PAD_BUTTON_UP | ORBIS_PAD_BUTTON_DOWN | ORBIS_PAD_BUTTON_LEFT | ORBIS_PAD_BUTTON_RIGHT;
     if (hit) { dirty = true; if (!netStep) tone = 0; }
@@ -739,6 +814,8 @@ int main() {
         } else {
           setNick(ssidOf(store.p[sel]), "");
           saveFile(NICKFILE, &nicks, sizeof(nicks));
+          setFav(ssidOf(store.p[sel]), false);
+          saveFile(FAVFILE, &favs, sizeof(favs));
           for (uint32_t i = sel; i + 1 < store.count; i++) store.p[i] = store.p[i + 1];
           store.count--;
           if (sel && sel >= (int)store.count) sel--;
@@ -761,6 +838,8 @@ int main() {
     }
     // connecting screen ends only once there is a result (a failure reopens the keyboard above)
     if (screen == 3 && !netStep && !revert) { screen = 0; dirty = true; }
+    frameSeed += 1 + d.leftStick.x + d.leftStick.y * 257 + d.buttons;
+    if (stepPhone()) dirty = true;
     if (stepScan()) {
       dirty = true;
       if (screen == 1) { buildNearby(); if (listSel >= nearbyCount) listSel = nearbyCount ? nearbyCount - 1 : 0; }

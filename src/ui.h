@@ -6,6 +6,9 @@
 #include <string.h>
 #include <stdio.h>
 #include <math.h>
+extern "C" {
+#include "qrcodegen.h"
+}
 
 #define W 1920
 #define H 1080
@@ -94,8 +97,33 @@ static void bars(int x, int y, int p, uint32_t on) {
   for (int b = 0; b < 4; b++) rrect(x + b * 13, y + 52 - b * 9, 9, 14 + b * 9, 4, b < lit ? on : 0x3D4666);
 }
 
+// five pointed star: gold when filled, a thin outline when not
+static void star(int cx, int cy, bool filled) {
+  float px[10], py[10];
+  for (int i = 0; i < 10; i++) {
+    float an = -1.5708f + i * 0.628319f, r = i & 1 ? 8.5f : 19;
+    px[i] = cx + cosf(an) * r; py[i] = cy + sinf(an) * r;
+  }
+  if (!filled) {
+    for (int i = 0; i < 10; i++) line(px[i], py[i], px[(i + 1) % 10], py[(i + 1) % 10], 2.5f, 0x8B94B3);
+    return;
+  }
+  for (int y = cy - 20; y <= cy + 20; y++)
+    for (int x = cx - 20; x <= cx + 20; x++) {
+      int hits = 0;
+      for (int sy = 0; sy < 3; sy++) for (int sx = 0; sx < 3; sx++) {
+        float qx = x + (sx + .5f) / 3, qy = y + (sy + .5f) / 3; bool in = false;
+        for (int i = 0, j = 9; i < 10; j = i++)
+          if ((py[i] > qy) != (py[j] > qy) && qx < (px[j] - px[i]) * (qy - py[i]) / (py[j] - py[i]) + px[i]) in = !in;
+        hits += in;
+      }
+      if (hits) blend(x, y, 0xFFC857, 255 * hits / 9);
+    }
+}
+
 struct UiState {
   int bands[10];
+  int fav[10];
   int count, sel;
   const char *names[10];
   int connected;                       // index of the network in use, or -1
@@ -138,7 +166,8 @@ static void drawUi(const UiState &u) {
     int p = u.signal[i];
     bars(130, y, p, WHITE);
     bool away = u.scanned && !p && i != u.connected;
-    text(u.names[i], 208, y + 56, 36, away ? DIM : s ? WHITE : 0xC9CFE6, 500);
+    text(u.names[i], 208, y + 56, 36, away ? DIM : s ? WHITE : 0xC9CFE6, 440);
+    star(682, y + 44, u.fav[i]);
     if (!away) text(bandName(u.bands[i]), 730, y + 53, 24, DIM, 150);
     if (away) text("Not in range", 900, y + 53, 24, DIM);
     if (i == u.connected) {
@@ -183,8 +212,9 @@ static void drawUi(const UiState &u) {
   rrect(x - 24, 986, 150, 48, 24, 0x222B45);
   text("OPTIONS", x - 2, 1019, 24, WHITE);
   text("Apply DNS", x + 140, 1020, 28, DIM);
-  text("L1: rename", 1390, 1020, 24, WHITE);
-  text("R1: add network", 1590, 1020, 24, WHITE);
+  text("R2: favorite", 1310, 1020, 24, WHITE);
+  text("L1: rename", 1482, 1020, 24, WHITE);
+  text("R1: add network", 1642, 1020, 24, WHITE);
 }
 
 // three pulsing dots at the right end of the message bar; cheap enough for every frame
@@ -252,7 +282,8 @@ static void drawKeyboard(const char *ssid, const char *pass, int row, int col, i
       char k[2] = {kbChar(page, r, c, shift), 0};
       text(k, x + 65 - textWidth(k, 46) / 2, y + 68, 46, WHITE);
     }
-  if (error[0]) text(error, 220, 905, 30, 0xFF7B7B, 1500);
+  if (error[0]) text(error, 220, 905, 30, 0xFF7B7B, 1250);
+  if (!rename) text("R2: type on your phone", 1700 - textWidth("R2: type on your phone", 28), 905, 28, ACC);
   button(G_CROSS, 124, 965); text("Type", 162, 975, 28, DIM);
   button(G_SQUARE, 290, 965); text("Delete", 328, 975, 28, DIM);
   button(G_TRIANGLE, 488, 965); text("Space", 526, 975, 28, DIM);
@@ -262,6 +293,30 @@ static void drawKeyboard(const char *ssid, const char *pass, int row, int col, i
   if (!rename) text(show ? "L2: hide" : "L2: show", 1360, 975, 28, DIM);
   rrect(1540, 942, 280, 48, 24, ACC);
   text(rename ? "OPTIONS: save" : "OPTIONS: connect", 1560, 975, 26, WHITE);
+}
+
+static void drawPhone(const char *ssid, const char *url) {
+  const uint32_t CARD = 0x171E33, WHITE = 0xF4F6FF, DIM = 0x8B94B3;
+  background();
+  text("Type on your phone", 100, 130, 60, WHITE);
+  text(ssid, 102, 175, 28, DIM, 1700);
+  rrect(100, 230, 1720, 660, 32, CARD);
+  static uint8_t qr[qrcodegen_BUFFER_LEN_MAX], tmp[qrcodegen_BUFFER_LEN_MAX];
+  if (url[0] && qrcodegen_encodeText(url, tmp, qr, qrcodegen_Ecc_MEDIUM, 1, 10, qrcodegen_Mask_AUTO, true)) {
+    int n = qrcodegen_getSize(qr), m = 520 / (n + 4), side = m * (n + 4), x0 = 180, y0 = 560 - side / 2;
+    rrect(x0, y0, side, side, 12, 0xFFFFFF);
+    for (int y = 0; y < n; y++) for (int x = 0; x < n; x++)
+      if (qrcodegen_getModule(qr, x, y)) rrect(x0 + (x + 2) * m, y0 + (y + 2) * m, m, m, 0, 0x000000);
+    text("1. Connect your phone to the same network as the PS4", 780, 420, 36, WHITE);
+    text("2. Scan the code with your camera", 780, 500, 36, WHITE);
+    text("3. Type the password and tap Connect", 780, 580, 36, WHITE);
+    text("Or open this address:", 780, 690, 28, DIM);
+    text(url, 780, 740, 36, 0xFFC857);
+  } else {
+    text("Your phone can't reach the PS4 right now.", 180, 500, 44, WHITE);
+    text("Connect the PS4 to a saved network first, such as your phone's hotspot.", 180, 570, 32, DIM);
+  }
+  button(G_CIRCLE, 124, 1010); text("Back", 162, 1020, 28, DIM);
 }
 
 static void drawConnecting(const char *title, const char *ssid) {
