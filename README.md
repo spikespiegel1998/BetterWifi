@@ -4,6 +4,10 @@ Save several Wi-Fi networks on a PS4 running GoldHEN and switch between them.
 
 ![Main screen](screenshots/main.png)
 
+![Set a DNS from the main screen](screenshots/set-dns.png)
+
+![Options menu](screenshots/options.png)
+
 **Firmware:** tested on 12.50. A user reports it works on 14.02. One user on 13.52 reported their console shutting off; the cause isn't known yet.
 
 ## Features
