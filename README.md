@@ -37,7 +37,7 @@ Save several Wi-Fi networks on a PS4 running GoldHEN and switch between them.
 | Triangle | Favorite / unfavorite |
 | Left / Right | Choose DNS preset |
 | R1 | Add a network |
-| Options | Open the menu: rename, apply DNS, undo, delete |
+| Options | Open the menu: rename, apply DNS, set a custom primary and secondary DNS, undo, delete |
 
 On the keyboard: L3 capitals, R3 symbols, L2 show/hide, Options connect.
 

@@ -185,13 +185,22 @@ static void doSave(int &sel) {
 
 // DNS choices. 0 leaves each profile exactly as it was saved.
 struct Dns { const char *name; int manual; const char *a, *b; };
+#define CUSTOMFILE "/data/wifiprofiles_dnscustom.bin"
+struct Custom { uint32_t magic; char p[16], s[16]; };
+static Custom custom;
+static char customName[40] = "Custom: not set yet";
+static void nameCustom() {
+  if (custom.p[0]) snprintf(customName, sizeof(customName), "Custom: %s", custom.p);
+}
 static const Dns DNS[] = {
   {"As saved in profile", 0, "", ""},
   {"Automatic (PSN NOT blocked)", 0, "", ""},
   {"Block PSN 1: 62.210.38.117", 1, "62.210.38.117", "62.210.38.117"},
   {"Block PSN 2: Al-Azif", 1, "165.227.83.145", "192.241.221.79"},
   {"Block PSN 3: 45.56.67.85", 1, "45.56.67.85", "45.56.67.85"},
+  {customName, 1, custom.p, custom.s},
 };
+#define CUSTOMDNS (NDNS - 1)
 #define NDNS ((int)(sizeof(DNS)/sizeof(DNS[0])))
 #define DNSFILE "/data/wifiprofiles_dns.bin"
 static int dns = 0;
@@ -204,8 +213,15 @@ static void setKey(Profile &p, int32_t id, int i, const char *str) {
       snprintf(p.v[k].s, sizeof(p.v[k].s), "%s", str);
     }
 }
+// four numbers 0-255 with dots between them
+static bool validIp(const char *t) {
+  int n[4], end = 0;
+  for (const char *c = t; *c; c++) if (*c != '.' && (*c < '0' || *c > '9')) return false;
+  if (sscanf(t, "%3d.%3d.%3d.%3d%n", &n[0], &n[1], &n[2], &n[3], &end) != 4 || t[end]) return false;
+  return n[0] < 256 && n[1] < 256 && n[2] < 256 && n[3] < 256;
+}
 static void useDns(Profile &p) {
-  if (!dns) return;
+  if (!dns || (dns == CUSTOMDNS && !custom.p[0])) return;
   const Dns &d = DNS[dns];
   // both the general and the Wi-Fi copies of dns_flag / primary / secondary
   setKey(p, 0x14140400, d.manual, ""); setKey(p, 0x141E6008, d.manual, "");
@@ -224,7 +240,24 @@ static char lostName[33] = "";
 static char joinSsid[33] = "";
 static char pass[64] = "";      // kept until the new network connects
 
+static int keyIndex(int32_t id) {
+  for (int k = 0; k < NKEYS; k++) if (KEYS[k].id == id) return k;
+  return 0;
+}
+
+static char liveDns1[64] = "", liveDns2[64] = "";
+static bool liveDnsStale = true;
+static void readLiveDns() {  // needs elevated access
+  static Profile cur;
+  if (readCurrent(cur)) return;
+  bool manual = cur.v[keyIndex(0x14140400)].i == 1;
+  snprintf(liveDns1, sizeof(liveDns1), "%s", manual ? cur.v[keyIndex(0x14140500)].s : "Automatic");
+  snprintf(liveDns2, sizeof(liveDns2), "%s", manual ? cur.v[keyIndex(0x14140600)].s : "Automatic");
+  liveDnsStale = false;
+}
+
 static void startRestart(const char *ssid) {
+  liveDnsStale = true;
   snprintf(target, sizeof(target), "%s", ssid);
   havePending = false;
   netStep = 1; netTime = 0; tone = 3;
@@ -252,10 +285,6 @@ static void doSwitch(int sel) {
   apply(next);
 }
 
-static int keyIndex(int32_t id) {
-  for (int k = 0; k < NKEYS; k++) if (KEYS[k].id == id) return k;
-  return 0;
-}
 
 // Build a profile for a new WPA/WPA2 network. Security type, IP, proxy and the other
 // values come from a working password-protected setup, so none of them are guessed.
@@ -300,6 +329,7 @@ static bool commitPending() {
 static void doDns() {
   static Profile cur;
   if (!dns) { snprintf(msg, sizeof(msg), "Pick a DNS with LEFT / RIGHT first."); return; }
+  if (dns == CUSTOMDNS && !custom.p[0]) { snprintf(msg, sizeof(msg), "Set your custom DNS under Options first."); return; }
   if (readCurrent(cur) || !saveFile(UNDO, &cur, sizeof(cur))) {
     snprintf(msg, sizeof(msg), "Could not make undo backup. Nothing changed.");
     return;
@@ -536,6 +566,8 @@ static void stepRevert(int &scr) {
 
 static bool menuOpen = false, menuConfirm = false;
 static int menuSel = 0;
+static char dnsText[2][16];
+static int dnsField = 0, dnsKey = 0;
 
 static void render(int sel) {
   UiState u; memset(&u, 0, sizeof(u));
@@ -567,6 +599,7 @@ static void render(int sel) {
     bool manual = p.v[flag].i == 1;
     u.dns1 = manual ? p.v[d1].s : "Automatic";
     u.dns2 = manual ? p.v[d2].s : "Automatic";
+    if (sel == u.connected && liveDns1[0]) { u.dns1 = liveDns1; u.dns2 = liveDns2; u.inUse = 1; }
   }
   u.dnsChoice = DNS[dns].name; u.msg = msg; u.tone = tone;
   u.menu = menuOpen; u.menuSel = menuSel; u.menuConfirm = menuConfirm;
@@ -580,6 +613,7 @@ static char editName[NICKLEN + 1] = "", editSsid[33] = "";
 static void renderScreen(int sel) {
   if (screen == 1) drawNearby(nearby, nearbyCount, listSel, scanning ? 1 : 0);
   else if (screen == 2) drawKeyboard(joinSsid, pass, kbRow, kbCol, kbPage, kbShift, kbShow, tone == 2 ? msg : "");
+  else if (screen == 5) drawDnsEntry(dnsText[0], dnsText[1], dnsField, dnsKey, tone == 2 ? msg : "");
   else if (screen == 3) drawConnecting(revert == 2 ? "Reconnecting to" : "Connecting to", nickOf(revert == 2 ? target : joinSsid));
   else if (screen == 4) drawKeyboard(editSsid, editName, kbRow, kbCol, kbPage, kbShift, true, "", true);
   else render(sel);
@@ -605,21 +639,59 @@ static uint32_t menuInput(uint32_t hit) {
     return (hit & PASS) | (hit & ORBIS_PAD_BUTTON_TRIANGLE ? ORBIS_PAD_BUTTON_R2 : 0);
   }
   if (hit & (ORBIS_PAD_BUTTON_CIRCLE | ORBIS_PAD_BUTTON_OPTIONS)) { menuOpen = menuConfirm = false; return 0; }
-  if (hit & ORBIS_PAD_BUTTON_UP) { menuSel = (menuSel + 3) % 4; menuConfirm = false; }
-  if (hit & ORBIS_PAD_BUTTON_DOWN) { menuSel = (menuSel + 1) % 4; menuConfirm = false; }
-  if (!(hit & ORBIS_PAD_BUTTON_CROSS)) return 0;
-  // rename, apply DNS, undo, delete
-  static const uint32_t ACT[4] = {ORBIS_PAD_BUTTON_L1, ORBIS_PAD_BUTTON_OPTIONS, ORBIS_PAD_BUTTON_CIRCLE,
-                                  ORBIS_PAD_BUTTON_TRIANGLE};
-  if (!store.count && (menuSel == 0 || menuSel == 3)) return 0;  // needs a saved network
+  if (hit & ORBIS_PAD_BUTTON_UP) { menuSel = (menuSel + 4) % 5; menuConfirm = false; }
+  if (hit & ORBIS_PAD_BUTTON_DOWN) { menuSel = (menuSel + 1) % 5; menuConfirm = false; }
+  if (!(hit & ORBIS_PAD_BUTTON_CROSS)) return menuSel == 1 ? hit & (ORBIS_PAD_BUTTON_LEFT | ORBIS_PAD_BUTTON_RIGHT) : 0;
+  // rename, apply DNS, custom DNS, undo, delete
+  static const uint32_t ACT[5] = {ORBIS_PAD_BUTTON_L1, ORBIS_PAD_BUTTON_OPTIONS, ORBIS_PAD_BUTTON_L2,
+                                  ORBIS_PAD_BUTTON_CIRCLE, ORBIS_PAD_BUTTON_TRIANGLE};
+  if (!store.count && (menuSel == 0 || menuSel == 4)) return 0;  // needs a saved network
   if (netStep) { tone = 2; snprintf(msg, sizeof(msg), "Still switching networks. Try again in a moment."); return 0; }
-  if (menuSel == 3 && !menuConfirm) menuConfirm = true;  // stays open for the second press
+  if (menuSel == 4 && !menuConfirm) menuConfirm = true;  // stays open for the second press
   else menuOpen = menuConfirm = false;
   return ACT[menuSel];
 }
 
+static void openDnsEntry() {
+  snprintf(dnsText[0], 16, "%s", custom.p);
+  snprintf(dnsText[1], 16, "%s", custom.s);
+  dnsField = 0; dnsKey = 0; tone = 0; screen = 5;
+}
+static void dnsInput(uint32_t hit) {
+  if (hit & ORBIS_PAD_BUTTON_LEFT) dnsKey = dnsKey / 3 * 3 + (dnsKey + 2) % 3;
+  if (hit & ORBIS_PAD_BUTTON_RIGHT) dnsKey = dnsKey / 3 * 3 + (dnsKey + 1) % 3;
+  if (hit & ORBIS_PAD_BUTTON_UP) dnsKey = (dnsKey + 9) % 12;
+  if (hit & ORBIS_PAD_BUTTON_DOWN) dnsKey = (dnsKey + 3) % 12;
+  if (hit & ORBIS_PAD_BUTTON_TRIANGLE) dnsField ^= 1;
+  char *t = dnsText[dnsField];
+  size_t n = strlen(t);
+  char key = (hit & ORBIS_PAD_BUTTON_CROSS) ? DNSKEYS[dnsKey] : (hit & ORBIS_PAD_BUTTON_SQUARE) ? '<' : 0;
+  if (key == '<') { if (n) t[n - 1] = 0; }
+  else if (key && n < 15) { t[n] = key; t[n + 1] = 0; }
+  if (key) tone = 0;
+  if (hit & ORBIS_PAD_BUTTON_CIRCLE) { screen = 0; tone = 0; snprintf(msg, sizeof(msg), "Custom DNS not changed."); return; }
+  if (!(hit & ORBIS_PAD_BUTTON_OPTIONS)) return;
+  const char *second = dnsText[1][0] ? dnsText[1] : dnsText[0];  // secondary is optional
+  if (!validIp(dnsText[0]) || !validIp(second)) {
+    tone = 2; dnsField = validIp(dnsText[0]) ? 1 : 0;
+    snprintf(msg, sizeof(msg), "That isn't a valid address. It should look like 192.168.1.1");
+    return;
+  }
+  if (!elevate()) return;
+  custom.magic = MAGIC;
+  snprintf(custom.p, sizeof(custom.p), "%s", dnsText[0]);
+  snprintf(custom.s, sizeof(custom.s), "%s", second);
+  nameCustom();
+  dns = CUSTOMDNS;
+  bool ok = saveFile(CUSTOMFILE, &custom, sizeof(custom)) && saveFile(DNSFILE, &dns, sizeof(dns));
+  restore();
+  screen = 0; tone = ok ? 1 : 2;
+  snprintf(msg, sizeof(msg), ok ? "Custom DNS saved. Pick Apply DNS to use it now." : "FAILED to save the custom DNS.");
+}
+
 static void addInput(uint32_t hit) {
   if (screen == 3) return;  // connecting: wait for the result
+  if (screen == 5) { dnsInput(hit); return; }
   if (screen == 1) {
     if ((hit & ORBIS_PAD_BUTTON_UP) && listSel > 0) listSel--;
     if ((hit & ORBIS_PAD_BUTTON_DOWN) && listSel + 1 < nearbyCount) listSel++;
@@ -706,6 +778,9 @@ int main() {
     }
     for (int i = 0; i < MAXP; i++) favs.ssid[i][32] = 0;
     sortFavs(0);
+    if (!loadFile(CUSTOMFILE, &custom, sizeof(custom)) || custom.magic != MAGIC) memset(&custom, 0, sizeof(custom));
+    custom.p[15] = custom.s[15] = 0;
+    nameCustom();
     if (!loadFile(DNSFILE, &dns, sizeof(dns)) || dns < 0 || dns >= NDNS) dns = 0;
     restore();
   }
@@ -748,6 +823,7 @@ int main() {
       }
       dirty = true; hit = 0;
     }
+    if (!screen && ready && (hit & ORBIS_PAD_BUTTON_L2)) { openDnsEntry(); dirty = true; hit = 0; }
     if (!screen && ready && (hit & ORBIS_PAD_BUTTON_R2) && store.count) {
       if (netStep) { tone = 2; snprintf(msg, sizeof(msg), "Still switching networks. Try again in a moment."); }
       else if (elevate()) {
@@ -828,6 +904,7 @@ int main() {
       if (screen == 1) { buildNearby(); if (listSel >= nearbyCount) listSel = nearbyCount ? nearbyCount - 1 : 0; }
     }
     if (!netStep && frame % 120 == 0) { pollNet(); dirty = true; }
+    if (ready && liveDnsStale && netStep < 2 && elevate()) { readLiveDns(); restore(); dirty = true; }
     if (dirty) { renderScreen(sel); dirty = false; }
     if (screen == 3) drawSpinner(frame, 914, 602);
     else if (screen == 1) { if (scanning) drawScanDots(frame, nearbyCount); }

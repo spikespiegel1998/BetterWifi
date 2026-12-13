@@ -132,6 +132,7 @@ struct UiState {
   const char *realName;                // the network's own name, if the selected one was renamed
   int tone;                            // 0 info, 1 good, 2 problem, 3 working
   int menu, menuSel, menuConfirm;      // the Options panel
+  int inUse;                           // dns1 / dns2 are what the console is using now
 };
 
 static void drawUi(const UiState &u) {
@@ -182,7 +183,8 @@ static void drawUi(const UiState &u) {
   if (u.count) {
     text(u.names[u.sel], 1195, 305, 42, WHITE, 580);
     if (u.realName) text(u.realName, 1197, 337, 22, DIM, 580);
-    const char *label[3] = {"PASSWORD", "PRIMARY DNS", "SECONDARY DNS"};
+    const char *label[3] = {"PASSWORD", u.inUse ? "PRIMARY DNS (IN USE)" : "PRIMARY DNS (SAVED)",
+                            u.inUse ? "SECONDARY DNS (IN USE)" : "SECONDARY DNS (SAVED)"};
     const char *val[3] = {u.password, u.dns1, u.dns2};
     for (int i = 0; i < 3; i++) {
       text(label[i], 1195, 375 + i * 92, 22, DIM);
@@ -201,15 +203,18 @@ static void drawUi(const UiState &u) {
   text(u.msg, 152, 929, 28, WHITE, 1540);
 
   if (u.menu) {
-    const char *item[4] = {"Rename", "Apply DNS now", "Undo last change",
+    const char *item[5] = {"Rename", "Apply DNS now", "Set custom DNS", "Undo last change",
                            u.menuConfirm ? "Press again to delete" : "Delete"};
     rrect(1150, 230, 670, 600, 28, 0x222B45);
-    text(u.count ? u.names[u.sel] : "Options", 1195, 300, 36, WHITE, 580);
-    for (int i = 0; i < 4; i++) {
-      int y = 340 + i * 90;
-      bool s = i == u.menuSel, off = !u.count && (i == 0 || i == 3);
+    text(u.count ? u.names[u.sel] : "Options", 1195, 292, 36, WHITE, 580);
+    char now[96];
+    snprintf(now, sizeof(now), "DNS: %s%s", u.dnsChoice, u.menuSel == 1 ? "   < >" : "");
+    text(now, 1197, 326, 22, DIM, 580);
+    for (int i = 0; i < 5; i++) {
+      int y = 344 + i * 90;
+      bool s = i == u.menuSel, off = !u.count && (i == 0 || i == 4);
       if (s) rrect(1175, y, 620, 76, 18, ACC);
-      text(item[i], 1205, y + 49, 32, off ? DIM : i == 3 && !s ? 0xFF7B7B : WHITE, 560);
+      text(item[i], 1205, y + 49, 32, off ? DIM : i == 4 && !s ? 0xFF7B7B : WHITE, 560);
     }
     button(G_CROSS, 124, 1010); text("Select", 162, 1020, 28, DIM);
     button(G_CIRCLE, 340, 1010); text("Close", 378, 1020, 28, DIM);
@@ -304,6 +309,35 @@ static void drawKeyboard(const char *ssid, const char *pass, int row, int col, i
   if (!rename) text(show ? "L2: hide" : "L2: show", 1360, 975, 28, DIM);
   rrect(1540, 942, 280, 48, 24, ACC);
   text(rename ? "OPTIONS: save" : "OPTIONS: connect", 1560, 975, 26, WHITE);
+}
+
+static const char DNSKEYS[] = "123456789.0<";
+static void drawDnsEntry(const char *first, const char *second, int field, int key, const char *error) {
+  const uint32_t CARD = 0x171E33, ACC = 0x4F7DFF, WHITE = 0xF4F6FF, DIM = 0x8B94B3;
+  background();
+  text("Custom DNS", 100, 130, 60, WHITE);
+  text("Saved as a choice you can apply to any network", 102, 175, 28, DIM);
+  const char *label[2] = {"PRIMARY", "SECONDARY (OPTIONAL)"}, *val[2] = {first, second};
+  for (int i = 0; i < 2; i++) {
+    int y = 250 + i * 200;
+    if (i == field) rrect(96, y - 4, 858, 168, 30, ACC);
+    rrect(100, y, 850, 160, 26, CARD);
+    text(label[i], 140, y + 48, 24, DIM);
+    text(val[i], 140, y + 122, 56, WHITE, 780);
+  }
+  for (int i = 0; i < 12; i++) {
+    int x = 1120 + i % 3 * 230, y = 250 + i / 3 * 140;
+    rrect(x, y, 210, 120, 22, i == key ? ACC : CARD);
+    char k[4] = {DNSKEYS[i], 0};
+    const char *t = DNSKEYS[i] == '<' ? "Del" : k;
+    text(t, x + 105 - textWidth(t, 44) / 2, y + 76, 44, WHITE);
+  }
+  if (error[0]) text(error, 100, 870, 30, 0xFF7B7B, 1700);
+  button(G_CROSS, 124, 965); text("Type", 162, 975, 28, DIM);
+  button(G_SQUARE, 290, 965); text("Delete", 328, 975, 28, DIM);
+  button(G_TRIANGLE, 488, 965); text("Other box", 526, 975, 28, DIM);
+  button(G_CIRCLE, 740, 965); text("Cancel", 778, 975, 28, DIM);
+  text("OPTIONS: save", 1560, 975, 26, WHITE);
 }
 
 static void drawConnecting(const char *title, const char *ssid) {
