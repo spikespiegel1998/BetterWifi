@@ -43,7 +43,7 @@ On the keyboard: L3 capitals, R3 symbols, L2 show/hide, Options connect.
 
 ## Known limits
 - No open, hidden, WEP or username-based (enterprise) networks from the app. Set those up in PS4 Settings, then press Square.
-- One crash (CE-34878-0) happened during scan testing and its cause was never found. If a scan doesn't finish cleanly, automatic scanning turns off until you open Add a network.
+- One crash (CE-34878-0) happened during scan testing and its cause was never found. If the app crashes while scanning, please report it.
 
 ## Build
 Install the [OpenOrbis PS4 Toolchain](https://github.com/OpenOrbis/OpenOrbis-PS4-Toolchain), set `OO_PS4_TOOLCHAIN`, then run `make`.
