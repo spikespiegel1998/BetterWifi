@@ -1,0 +1,59 @@
+# BetterWifi
+
+Save several Wi-Fi networks on a PS4 running GoldHEN and switch between them.
+
+![Main screen](screenshots/main.png)
+
+## Features
+- Save up to 10 networks, including IP, DNS and proxy settings
+- Signal bars and 2.4 / 5 GHz labels from a live scan
+- Add a WPA/WPA2 network from the app with an on-screen keyboard
+- Goes back to the previous network if a connection fails
+- Optional DNS presets that block PlayStation Network
+
+![Add a network](screenshots/add.png)
+![Keyboard](screenshots/keyboard.png)
+
+## Before you use it
+- **It writes to the PS4's system settings registry.** Write down your Wi-Fi details first. Use at your own risk.
+- **Passwords are stored unencrypted** in `/data/wifiprofiles.bin` and `/data/wifiprofiles_undo.bin`. Don't share those files.
+- It uses undocumented system calls for scanning and reconnecting. It may not work on every firmware.
+- DNS presets are third-party servers. Whoever runs one can see your lookups, and blocking is not guaranteed. Keep automatic updates off too.
+
+**Tested on:** firmware `12.50`, GoldHEN `v2.4b18.14`. One console only.
+
+## Install
+1. Download the `.pkg` from Releases.
+2. Copy it to `/data/pkg/` over FTP, or to a USB drive.
+3. With GoldHEN loaded: Settings > Debug Settings > Game > Package Installer.
+
+## Controls
+| Button | Action |
+|---|---|
+| Cross | Switch to the selected network |
+| Square | Save the network the PS4 is set up on now |
+| Triangle (twice) | Delete |
+| Circle | Undo the last change |
+| Left / Right | Choose DNS preset |
+| Options | Apply DNS preset now |
+| R1 | Add a network |
+
+On the keyboard: L3 capitals, R3 symbols, L2 show/hide, Options connect.
+
+## Known limits
+- No open, hidden, WEP or username-based (enterprise) networks from the app. Set those up in PS4 Settings, then press Square.
+- One crash (CE-34878-0) happened during scan testing and its cause was never found. If a scan doesn't finish cleanly, automatic scanning turns off until you open Add a network.
+
+## Build
+Install the [OpenOrbis PS4 Toolchain](https://github.com/OpenOrbis/OpenOrbis-PS4-Toolchain), set `OO_PS4_TOOLCHAIN`, then run `make`.
+
+## Credits
+- [OpenOrbis](https://github.com/OpenOrbis): toolchain and graphics sample code (GPL-3.0)
+- [GoldHEN](https://github.com/GoldHEN/GoldHEN_Plugins_SDK): syscall interface (MIT)
+- [oct0xor](https://github.com/oct0xor/ps4_registry_editor): PS4 registry key IDs
+- Gontserrat font (SIL Open Font License)
+
+Built with help from Claude, an AI model by Anthropic.
+
+## License
+GPL-3.0

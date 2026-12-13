@@ -1,0 +1,7 @@
+*.pkg
+eboot.bin
+pkg.gp4
+sce_sys/param.sfo
+sce_sys/about/
+sce_module/
+src/x64/

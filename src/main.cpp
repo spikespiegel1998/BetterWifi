@@ -1,0 +1,721 @@
+// BetterWifi: save, switch and add PS4 Wi-Fi networks (GoldHEN required)
+// SPDX-License-Identifier: GPL-3.0-only
+#include <stdio.h>
+#include <string.h>
+#include <stdint.h>
+#include <orbis/RegMgr.h>
+#include <orbis/Pad.h>
+#include <orbis/UserService.h>
+#include <sstream>
+#include <orbis/NetCtl.h>
+#include "graphics.h"
+#include "ui.h"
+std::stringstream debugLogStream;
+
+extern "C" int orbis_syscall(int num, ...);
+// Undocumented calls exported by libSceNetCtl. Signatures are not published; zeros are
+// passed so a no-argument function ignores them and a pointer argument gets NULL.
+extern "C" int sceNetCtlDisconnectIpcInt(long, long, long);
+extern "C" int sceNetCtlConnectIpcInt(long, long, long);
+// Undocumented scan calls; argument lists were worked out by testing on a console.
+// Unused argument registers are passed as zero.
+extern "C" int sceNetCtlScanIpcInt(long, long, long, long, long, long);
+extern "C" int sceNetCtlGetScanInfoBssidIpcInt(void *, int *, long, long, long, long);
+extern "C" int sceNetCtlGetScanInfoByBssidIpcInt(const void *, void *, long, long, long, long);
+
+// layout must match GoldHEN_Plugins_SDK struct jailbreak_backup
+struct Jb { uint32_t uid, ruid, rgid, groups; uint64_t paid, caps[2]; void *prison, *cdir, *jdir, *rdir; };
+
+enum { INT, STR };
+struct Key { int32_t id; int type; int size; };
+// IDs and sizes from oct0xor/ps4_registry_editor
+static const Key KEYS[] = {
+  {0x141E0100,STR,0x21}, // ssid      (must stay first)
+  {0x141E0200,INT,4},    // security  (must stay second)
+  {0x141E0300,STR,0x1B}, {0x141E0400,STR,0x41}, {0x141E0500,INT,4}, {0x141E4001,INT,4},
+  {0x14190100,INT,4}, {0x14190600,INT,4}, {0x14190700,INT,4},
+  {0x141E6001,INT,4}, {0x141E6002,STR,0x100}, {0x141E6003,STR,0x80}, {0x141E6004,STR,0x80},
+  {0x141E6005,STR,0x10}, {0x141E6006,STR,0x10}, {0x141E6007,STR,0x10}, {0x141E6008,INT,4},
+  {0x141E6009,STR,0x10}, {0x141E600A,STR,0x10},
+  {0x141E8001,INT,4}, {0x141E8002,STR,0x100}, {0x141E8003,INT,4},
+  {0x14140100,STR,0x10}, {0x14140200,STR,0x10}, {0x14140300,STR,0x10}, {0x14140400,INT,4},
+  {0x14140500,STR,0x10}, {0x14140600,STR,0x10}, {0x14140700,INT,4}, {0x14140800,STR,0x100},
+  {0x14140C00,STR,0x80}, {0x14140D00,STR,0x80},
+  {0x14280100,INT,4}, {0x14280200,STR,0x100}, {0x14280300,INT,4},
+};
+#define NKEYS ((int)(sizeof(KEYS)/sizeof(KEYS[0])))
+#define MAXP 10
+
+struct Val { uint8_t present; int32_t i; char s[0x101]; };
+struct Profile { Val v[NKEYS]; };
+struct Store { uint32_t magic, count; Profile p[MAXP]; };
+
+#define MAGIC 0x57494632
+#define STORE "/data/wifiprofiles.bin"
+#define UNDO  "/data/wifiprofiles_undo.bin"
+
+static Store store;
+static char msg[256] = "Press Square to save the network you are set up on now.";
+static int tone = 0;
+static int netStep = 0, netTime = 0, netRc1 = 0, netRc2 = 0;
+static char target[40] = "";
+
+static Jb jb;
+static int elevations = 0;
+static bool elevate() {  // GoldHEN jailbreak
+  if (!elevations && orbis_syscall(500, (uint64_t)2, &jb) != 0) return false;
+  elevations++;
+  return true;
+}
+static void restore() {  // and undo it once the last user is done
+  if (elevations && !--elevations) orbis_syscall(500, (uint64_t)3, &jb);
+}
+
+static const char *ssidOf(const Profile &p) { return p.v[0].s; }
+
+static int readCurrent(Profile &p) {
+  memset(&p, 0, sizeof(p));
+  int err = 0;
+  for (int k = 0; k < NKEYS; k++) {
+    Val &v = p.v[k];
+    int rc = KEYS[k].type == INT ? sceRegMgrGetInt(KEYS[k].id, &v.i)
+                                 : sceRegMgrGetStr(KEYS[k].id, v.s, KEYS[k].size);
+    v.present = rc == 0;
+    if (k < 2 && rc) err = rc;
+  }
+  return err;
+}
+
+static int writeProfile(const Profile &p, int &firstErr) {
+  int fails = 0; firstErr = 0;
+  for (int k = 0; k < NKEYS; k++) {
+    const Val &v = p.v[k];
+    if (!v.present) continue;
+    int rc = KEYS[k].type == INT ? sceRegMgrSetInt(KEYS[k].id, v.i)
+                                 : sceRegMgrSetStr(KEYS[k].id, v.s, KEYS[k].size);
+    if (rc) { if (!fails) firstErr = rc; fails++; }
+  }
+  return fails;
+}
+
+static bool saveFile(const char *path, const void *d, size_t n) {
+  char tmp[128]; snprintf(tmp, sizeof(tmp), "%s.tmp", path);
+  FILE *f = fopen(tmp, "wb");
+  if (!f) return false;
+  bool ok = fwrite(d, 1, n, f) == n;
+  ok = (fclose(f) == 0) && ok;
+  if (!ok) return false;
+  remove(path);
+  return rename(tmp, path) == 0;
+}
+static bool loadFile(const char *path, void *d, size_t n) {
+  FILE *f = fopen(path, "rb");
+  if (!f) return false;
+  bool ok = fread(d, 1, n, f) == n;
+  fclose(f);
+  return ok;
+}
+
+static void doSave(int &sel) {
+  static Profile cur;
+  int rc = readCurrent(cur);
+  if (rc) { snprintf(msg, sizeof(msg), "Could not read settings (0x%08X)", rc); return; }
+  if (!ssidOf(cur)[0]) { snprintf(msg, sizeof(msg), "No Wi-Fi network is set up right now."); return; }
+  uint32_t i = 0;
+  while (i < store.count && strcmp(ssidOf(store.p[i]), ssidOf(cur))) i++;
+  if (i >= MAXP) { snprintf(msg, sizeof(msg), "List full. Delete one first."); return; }
+  store.p[i] = cur;
+  if (i == store.count) store.count++;
+  sel = i;
+  snprintf(msg, sizeof(msg), saveFile(STORE, &store, sizeof(store)) ? "Saved %s" : "FAILED to write file for %s", ssidOf(cur));
+}
+
+// DNS choices. 0 leaves each profile exactly as it was saved.
+struct Dns { const char *name; int manual; const char *a, *b; };
+static const Dns DNS[] = {
+  {"As saved in profile", 0, "", ""},
+  {"Automatic (PSN NOT blocked)", 0, "", ""},
+  {"Block PSN 1: 62.210.38.117", 1, "62.210.38.117", "62.210.38.117"},
+  {"Block PSN 2: Al-Azif", 1, "165.227.83.145", "192.241.221.79"},
+  {"Block PSN 3: 45.56.67.85", 1, "45.56.67.85", "45.56.67.85"},
+};
+#define NDNS ((int)(sizeof(DNS)/sizeof(DNS[0])))
+#define DNSFILE "/data/wifiprofiles_dns.bin"
+static int dns = 0;
+
+static void setKey(Profile &p, int32_t id, int i, const char *str) {
+  for (int k = 0; k < NKEYS; k++)
+    if (KEYS[k].id == id) {
+      p.v[k].present = 1;
+      p.v[k].i = i;
+      snprintf(p.v[k].s, sizeof(p.v[k].s), "%s", str);
+    }
+}
+static void useDns(Profile &p) {
+  if (!dns) return;
+  const Dns &d = DNS[dns];
+  // both the general and the Wi-Fi copies of dns_flag / primary / secondary
+  setKey(p, 0x14140400, d.manual, ""); setKey(p, 0x141E6008, d.manual, "");
+  setKey(p, 0x14140500, 0, d.a);       setKey(p, 0x141E6009, 0, d.a);
+  setKey(p, 0x14140600, 0, d.b);       setKey(p, 0x141E600A, 0, d.b);
+}
+
+static Profile pending;          // new network, listed only once it connects
+static bool havePending = false;
+static char failedSsid[33] = "";  // new network that did not connect; keeps the older undo backup
+static bool retryPrompt = false;
+// automatic fallback when a connection fails
+static int revert = 0;            // 1 = wanted, 2 = going back now
+static bool wasOnline = false, undoing = false, failedNew = false;
+static char lostName[33] = "";
+static char joinSsid[33] = "";
+static char pass[64] = "";      // kept until the new network connects
+
+static void startRestart(const char *ssid) {
+  snprintf(target, sizeof(target), "%s", ssid);
+  havePending = false;
+  netStep = 1; netTime = 0; tone = 3;
+  undoing = false;
+  snprintf(msg, sizeof(msg), "Connecting to %s...", target);
+}
+
+static void apply(const Profile &p) {
+  failedSsid[0] = 0;
+  memset(pass, 0, sizeof(pass));
+  int err, fails = writeProfile(p, err);
+  if (fails) snprintf(msg, sizeof(msg), "%d settings failed (0x%08X). Press Circle to undo.", fails, err);
+  else startRestart(ssidOf(p));
+}
+
+static void doSwitch(int sel) {
+  static Profile cur;
+  if (readCurrent(cur) || !saveFile(UNDO, &cur, sizeof(cur))) {
+    snprintf(msg, sizeof(msg), "Could not make undo backup. Nothing changed.");
+    return;
+  }
+  static Profile next;
+  next = store.p[sel];
+  useDns(next);
+  apply(next);
+}
+
+static int keyIndex(int32_t id) {
+  for (int k = 0; k < NKEYS; k++) if (KEYS[k].id == id) return k;
+  return 0;
+}
+
+// Build a profile for a new WPA/WPA2 network. Security type, IP, proxy and the other
+// values come from a working password-protected setup, so none of them are guessed.
+static bool connectNew(const char *ssid, const char *pass) {
+  static Profile cur, next;
+  size_t n = strlen(pass);
+  if (n < 8 || n > 63) { tone = 2; snprintf(msg, sizeof(msg), "A Wi-Fi password is 8 to 63 characters."); return false; }
+  // on a retry the PS4 is still set to the failed network: don't let it replace the backup
+  if (readCurrent(cur) || (strcmp(cur.v[0].s, failedSsid) && !saveFile(UNDO, &cur, sizeof(cur)))) {
+    tone = 2; snprintf(msg, sizeof(msg), "Could not make undo backup. Nothing changed."); return false;
+  }
+  const int key = keyIndex(0x141E0400);
+  const Profile *base = cur.v[0].s[0] && cur.v[key].s[0] ? &cur : NULL;
+  for (uint32_t i = 0; !base && i < store.count; i++)
+    if (store.p[i].v[key].s[0]) base = &store.p[i];
+  if (!base) { tone = 2; snprintf(msg, sizeof(msg), "Set up one password-protected network in PS4 Settings first."); return false; }
+  next = *base;
+  setKey(next, 0x141E0100, 0, ssid);
+  setKey(next, 0x141E0400, 0, pass);
+  setKey(next, 0x141E0300, 0, "");
+  useDns(next);
+  int err, fails = writeProfile(next, err);
+  if (fails) { tone = 2; snprintf(msg, sizeof(msg), "%d settings failed (0x%08X). Press Circle to undo.", fails, err); return false; }
+  startRestart(ssid);
+  pending = next;
+  havePending = true;
+  return true;
+}
+
+// add or update the new network in the list; needs elevated access for the file
+static bool commitPending() {
+  havePending = false;
+  uint32_t i = 0;
+  while (i < store.count && strcmp(ssidOf(store.p[i]), ssidOf(pending))) i++;
+  if (i >= MAXP) return false;
+  store.p[i] = pending;
+  if (i == store.count) store.count++;
+  return saveFile(STORE, &store, sizeof(store));
+}
+
+// change only the DNS of the network that is set up right now
+static void doDns() {
+  static Profile cur;
+  if (!dns) { snprintf(msg, sizeof(msg), "Pick a DNS with LEFT / RIGHT first."); return; }
+  if (readCurrent(cur) || !saveFile(UNDO, &cur, sizeof(cur))) {
+    snprintf(msg, sizeof(msg), "Could not make undo backup. Nothing changed.");
+    return;
+  }
+  useDns(cur);
+  int err, fails = writeProfile(cur, err);
+  if (fails) snprintf(msg, sizeof(msg), "%d settings failed (0x%08X). Press Circle to undo.", fails, err);
+  else startRestart(ssidOf(cur));
+}
+
+static char liveSsid[40] = "", liveIp[20] = "";
+static int liveSignal = 0;  // percent, for the network in use
+static int liveBand = 0;
+static void pollNet() {
+  OrbisNetCtlInfo info;
+  memset(&info, 0, sizeof(info));
+  liveSsid[0] = liveIp[0] = 0;
+  liveSignal = 0;
+  liveBand = 0;
+  memset(&info, 0, sizeof(info));
+  if (sceNetCtlGetInfo(ORBIS_NET_CTL_INFO_CHANNEL, &info) == 0) liveBand = info.channel > 14 ? 2 : info.channel ? 1 : 0;
+  memset(&info, 0, sizeof(info));
+  if (sceNetCtlGetInfo(ORBIS_NET_CTL_INFO_RSSI_PERCENTAGE, &info) == 0) liveSignal = info.rssi_percentage;
+  memset(&info, 0, sizeof(info));
+  if (sceNetCtlGetInfo(ORBIS_NET_CTL_INFO_IP_ADDRESS, &info) == 0) snprintf(liveIp, sizeof(liveIp), "%.15s", info.ip_address);
+  memset(&info, 0, sizeof(info));
+  if (sceNetCtlGetInfo(ORBIS_NET_CTL_INFO_SSID, &info) == 0) snprintf(liveSsid, sizeof(liveSsid), "%.32s", info.ssid);
+}
+
+// The system calls block, so they run on their own thread and the screen keeps going.
+// The main thread raises access before starting it and drops it after it finishes.
+static int workerDone = 0;
+static void *restartWorker(void *) {
+  netRc1 = sceNetCtlDisconnectIpcInt(0, 0, 0);
+  sceKernelUsleep(2500000);
+  netRc2 = sceNetCtlConnectIpcInt(0, 0, 0);
+  __atomic_store_n(&workerDone, 1, __ATOMIC_RELEASE);
+  return NULL;
+}
+
+// ---- Wi-Fi scan -----------------------------------------------------------
+// Layout observed on a console (92 bytes per access point)
+struct ScanAp {
+  uint8_t unknown0[16]; uint8_t bssid[6]; uint8_t pad0[2];
+  char ssid[33]; uint8_t pad1[7];
+  uint32_t ssidLen, unknown1, unknown2;
+  int32_t dbm, percent, channel; uint32_t unknown3;
+};
+static_assert(sizeof(ScanAp) == 92, "ScanAp layout");
+
+struct Seen { char ssid[33]; int percent; int band; };  // band: 1 = 2.4, 2 = 5 GHz
+static Seen seen[64], fresh[64];
+static int seenCount = 0, freshCount = 0, freshOk = 0;
+static bool scanned = false, scanning = false;
+static int scanDone = 0, scanAge = 0, surviveTimer = 0;
+#define GUARD "/data/wifiscan_busy"   // left behind if the app dies during a scan
+
+static void *scanWorker(void *) {
+  static uint8_t macs[4096];
+  static union { ScanAp ap; uint8_t raw[8192]; } out;
+  freshCount = 0; freshOk = 0;
+  int rc = sceNetCtlScanIpcInt(0, 0, 0, 0, 0, 0);
+  if (rc == 0) {
+    int num = 64;
+    for (int i = 0; i < 80; i++) {  // results stay locked while scanning
+      sceKernelUsleep(500000);
+      num = 64;
+      memset(macs, 0, sizeof(macs));
+      rc = sceNetCtlGetScanInfoBssidIpcInt(macs, &num, 0, 0, 0, 0);
+      if ((uint32_t)rc != 0x80412199) break;
+    }
+    if (rc >= 0 && rc <= 64) {  // return value = number of access points
+      freshOk = 1;
+      for (int n = 0; n < rc; n++) {
+        uint8_t mac[8] = {0};
+        memcpy(mac, macs + n * 6, 6);
+        memset(&out, 0, sizeof(out));
+        if (sceNetCtlGetScanInfoByBssidIpcInt(mac, out.raw, 0, 0, 0, 0)) continue;
+        int len = out.ap.ssidLen > 32 ? 32 : out.ap.ssidLen;
+        if (!len || memcmp(out.ap.bssid, mac, 6)) continue;
+        memcpy(fresh[freshCount].ssid, out.ap.ssid, len);
+        fresh[freshCount].ssid[len] = 0;
+        fresh[freshCount].percent = out.ap.percent < 1 ? 1 : out.ap.percent > 100 ? 100 : out.ap.percent;
+        fresh[freshCount].band = out.ap.channel > 14 ? 2 : 1;
+        freshCount++;
+      }
+    }
+  }
+  __atomic_store_n(&scanDone, 1, __ATOMIC_RELEASE);
+  return NULL;
+}
+
+static int bandsOf(const char *ssid) {
+  int b = 0;
+  for (int i = 0; i < seenCount; i++)
+    if (!strcmp(seen[i].ssid, ssid)) b |= seen[i].band;
+  return b;
+}
+
+static void startScan() {
+  if (scanning || !elevate()) return;
+  FILE *g = fopen(GUARD, "w");
+  if (g) fclose(g);
+  OrbisPthread t;
+  scanDone = 0;
+  if (scePthreadCreate(&t, NULL, scanWorker, NULL, "wifiScan") == 0) {
+    scePthreadDetach(t);
+    scanning = true; surviveTimer = 0;
+  } else {
+    remove(GUARD);
+    restore();
+  }
+}
+
+// once per frame: collect results, then clear the guard after 5 more seconds of running
+static bool stepScan() {
+  if (scanning && __atomic_load_n(&scanDone, __ATOMIC_ACQUIRE)) {
+    scanning = false; scanAge = 0;
+    if (freshOk) {
+      memcpy(seen, fresh, sizeof(seen));
+      seenCount = freshCount;
+      scanned = true;
+    }
+    restore();
+    surviveTimer = 300;
+    return true;
+  }
+  if (surviveTimer && !--surviveTimer && elevate()) {
+    remove(GUARD);
+    restore();
+  }
+  return false;
+}
+
+// strongest access point with this name, 0 if none was seen
+static int strength(const char *ssid) {
+  int best = 0;
+  for (int i = 0; i < seenCount; i++)
+    if (!strcmp(seen[i].ssid, ssid) && seen[i].percent > best) best = seen[i].percent;
+  return best;
+}
+
+// scan results merged by name, strongest first
+static Nearby nearby[64];
+static int nearbyCount = 0;
+static void buildNearby() {
+  nearbyCount = 0;
+  for (int i = 0; i < seenCount; i++) {
+    int j = 0;
+    while (j < nearbyCount && strcmp(nearby[j].ssid, seen[i].ssid)) j++;
+    if (j < nearbyCount) continue;
+    Nearby n; memset(&n, 0, sizeof(n));
+    snprintf(n.ssid, sizeof(n.ssid), "%s", seen[i].ssid);
+    n.percent = strength(n.ssid);
+    n.bands = bandsOf(n.ssid);
+    for (uint32_t k = 0; k < store.count; k++) if (!strcmp(ssidOf(store.p[k]), n.ssid)) n.saved = 1;
+    int at = nearbyCount++;
+    while (at > 0 && nearby[at - 1].percent < n.percent) { nearby[at] = nearby[at - 1]; at--; }
+    nearby[at] = n;
+  }
+}
+
+// runs once per frame (60 per second) while a restart is in progress
+static void stepRestart() {
+  netTime++;
+  if (netStep == 1 && netTime >= 30 && !scanning) {  // let a running scan finish first
+    wasOnline = revert != 2 && !undoing && liveIp[0] != 0;
+    OrbisPthread t;
+    workerDone = 0;
+    if (elevate() && scePthreadCreate(&t, NULL, restartWorker, NULL, "netRestart") == 0) {
+      scePthreadDetach(t);
+      netStep = 2;
+    } else {
+      restore();
+      netStep = 0; tone = 2;
+      snprintf(msg, sizeof(msg), "Could not restart for %s. Toggle Connect to the Internet.", target);
+    }
+  } else if (netStep == 2 && __atomic_load_n(&workerDone, __ATOMIC_ACQUIRE)) {
+    restore();
+    netStep = 3; netTime = 0;
+    if (netRc1 || netRc2) {
+      netStep = 0; tone = 2;
+      snprintf(msg, sizeof(msg), "Auto restart for %s failed (%08X / %08X). Toggle Connect to the Internet.", target, netRc1, netRc2);
+    }
+  } else if (netStep == 3 && netTime % 60 == 0) {
+    pollNet();
+    if (liveIp[0] && !strcmp(liveSsid, target)) {
+      netStep = 0; tone = 1;
+      snprintf(msg, sizeof(msg), "Connected to %s", target);
+      failedSsid[0] = 0;
+      memset(pass, 0, sizeof(pass));
+      if (havePending && elevate()) {
+        if (!commitPending()) { tone = 2; snprintf(msg, sizeof(msg), "Connected, but could not save %s.", target); }
+        restore();
+      }
+    } else if (netTime > 1200) {
+      netStep = 0; tone = 2;
+      snprintf(msg, sizeof(msg), havePending ? "Could not connect to %s. Check the password, or press Circle to go back."
+                                              : "Could not connect to %s. Toggle Connect to the Internet in Settings.", target);
+      if (havePending) snprintf(failedSsid, sizeof(failedSsid), "%s", target);
+      if (wasOnline) {
+        revert = 1;
+        failedNew = havePending;
+        snprintf(lostName, sizeof(lostName), "%s", target);
+      } else if (havePending) retryPrompt = true;
+    }
+  }
+}
+
+// after a failure: put the previous settings back, reconnect, then report
+static void stepRevert(int &scr) {
+  if (revert == 1) {
+    static Profile old;
+    bool ok = false;
+    if (elevate()) {
+      int err;
+      ok = loadFile(UNDO, &old, sizeof(old)) && !writeProfile(old, err);
+      restore();
+    }
+    if (ok) {
+      startRestart(ssidOf(old));
+      snprintf(msg, sizeof(msg), "Could not connect to %s. Reconnecting to %s...", lostName,
+               ssidOf(old)[0] ? ssidOf(old) : "your previous connection");
+      revert = 2;
+    } else {
+      revert = 0;
+      if (failedNew) retryPrompt = true;
+    }
+  } else if (revert == 2 && !netStep) {
+    revert = 0;
+    bool back = tone == 1;
+    tone = 2;
+    if (back)
+      snprintf(msg, sizeof(msg), "Could not connect to %s. You're back on %s.", lostName,
+               target[0] ? target : "your previous connection");
+    else
+      snprintf(msg, sizeof(msg), "Could not connect to %s. Old settings restored; toggle Connect to the Internet.", lostName);
+    failedSsid[0] = 0;  // the PS4 holds the old settings again
+    if (failedNew) {    // reopen the keyboard with what was typed
+      snprintf(joinSsid, sizeof(joinSsid), "%s", lostName);
+      scr = 2;
+    } else scr = 0;
+  }
+}
+
+static void render(int sel) {
+  UiState u; memset(&u, 0, sizeof(u));
+  u.count = store.count; u.sel = sel; u.connected = -1;
+  for (uint32_t i = 0; i < store.count; i++) {
+    u.names[i] = ssidOf(store.p[i]);
+    if (liveIp[0] && !strcmp(liveSsid, u.names[i])) u.connected = i;
+  }
+  u.ssid = liveSsid; u.ip = liveIp;
+  u.scanned = scanned;
+  for (uint32_t i = 0; i < store.count; i++) {
+    bool live = (int)i == u.connected;
+    u.signal[i] = live ? liveSignal : strength(u.names[i]);
+    u.bands[i] = live && liveBand ? liveBand : bandsOf(u.names[i]);
+  }
+  u.password = u.dns1 = u.dns2 = "";
+  if (store.count) {
+    int pass = 0, flag = 0, d1 = 0, d2 = 0;
+    for (int k = 0; k < NKEYS; k++) {
+      if (KEYS[k].id == 0x141E0400) pass = k;
+      if (KEYS[k].id == 0x14140400) flag = k;
+      if (KEYS[k].id == 0x14140500) d1 = k;
+      if (KEYS[k].id == 0x14140600) d2 = k;
+    }
+    const Profile &p = store.p[sel];
+    u.password = p.v[pass].s[0] ? "Saved (hidden)" : "None saved";
+    bool manual = p.v[flag].i == 1;
+    u.dns1 = manual ? p.v[d1].s : "Automatic";
+    u.dns2 = manual ? p.v[d2].s : "Automatic";
+  }
+  u.dnsChoice = DNS[dns].name; u.msg = msg; u.tone = tone;
+  drawUi(u);
+}
+
+static int screen = 0, listSel = 0, kbRow = 1, kbCol = 0, kbPage = 0;
+static bool kbShift = false, kbShow = true;
+
+static void renderScreen(int sel) {
+  if (screen == 1) drawNearby(nearby, nearbyCount, listSel, scanning ? 1 : 0);
+  else if (screen == 2) drawKeyboard(joinSsid, pass, kbRow, kbCol, kbPage, kbShift, kbShow, tone == 2 ? msg : "");
+  else if (screen == 3) drawConnecting(revert == 2 ? "Reconnecting to" : "Connecting to", revert == 2 ? target : joinSsid);
+  else render(sel);
+}
+
+// input for the two "add network" screens
+static void addInput(uint32_t hit) {
+  if (screen == 3) return;  // connecting: wait for the result
+  if (screen == 1) {
+    if ((hit & ORBIS_PAD_BUTTON_UP) && listSel > 0) listSel--;
+    if ((hit & ORBIS_PAD_BUTTON_DOWN) && listSel + 1 < nearbyCount) listSel++;
+    if (hit & ORBIS_PAD_BUTTON_CIRCLE) screen = 0;
+    if ((hit & ORBIS_PAD_BUTTON_CROSS) && listSel < nearbyCount) {
+      snprintf(joinSsid, sizeof(joinSsid), "%s", nearby[listSel].ssid);
+      memset(pass, 0, sizeof(pass));
+      kbRow = 1; kbCol = 0; kbPage = 0; kbShift = false; tone = 0; screen = 2;
+    }
+    return;
+  }
+  if (hit & ORBIS_PAD_BUTTON_UP) kbRow = (kbRow + 3) % 4;
+  if (hit & ORBIS_PAD_BUTTON_DOWN) kbRow = (kbRow + 1) % 4;
+  int len = strlen(KB[kbPage][kbRow]);
+  if (kbCol >= len) kbCol = len - 1;
+  if (hit & ORBIS_PAD_BUTTON_LEFT) kbCol = (kbCol + len - 1) % len;
+  if (hit & ORBIS_PAD_BUTTON_RIGHT) kbCol = (kbCol + 1) % len;
+  size_t n = strlen(pass);
+  if ((hit & ORBIS_PAD_BUTTON_CROSS) && n < 63) pass[n++] = kbChar(kbPage, kbRow, kbCol, kbShift);
+  if ((hit & ORBIS_PAD_BUTTON_TRIANGLE) && n < 63) pass[n++] = ' ';
+  if ((hit & ORBIS_PAD_BUTTON_SQUARE) && n) pass[--n] = 0;
+  if (hit & ORBIS_PAD_BUTTON_L3) kbShift = !kbShift;
+  if (hit & ORBIS_PAD_BUTTON_R3) {
+    kbPage ^= 1;
+    int l2 = strlen(KB[kbPage][kbRow]);
+    if (kbCol >= l2) kbCol = l2 - 1;
+  }
+  if (hit & ORBIS_PAD_BUTTON_L2) kbShow = !kbShow;
+  if (hit & ORBIS_PAD_BUTTON_CIRCLE) {
+    memset(pass, 0, sizeof(pass));
+    if (failedSsid[0]) {  // leaving a retry: go home, where Circle restores the old network
+      screen = 0; tone = 2;
+      snprintf(msg, sizeof(msg), "%s did not connect. Press Circle to go back to your previous network.", failedSsid);
+    } else { tone = 0; screen = 1; }
+  }
+  if (hit & ORBIS_PAD_BUTTON_OPTIONS) {
+    if (netStep) { tone = 2; snprintf(msg, sizeof(msg), "Still switching networks. Try again in a moment."); }
+    else if (elevate()) {
+      bool ok = connectNew(joinSsid, pass);
+      restore();
+      if (ok) screen = 3;
+    }
+  }
+}
+
+int main() {
+  setvbuf(stdout, NULL, _IONBF, 0);
+  Scene2D *scene = new Scene2D(1920, 1080, 4);
+  if (!scene->Init(0xC000000, 2)) for (;;);
+  const char *font = "/app0/assets/fonts/Gontserrat-Regular.ttf";
+  // load fonts before leaving the sandbox: /app0 is not visible afterwards
+  if (!scene->InitFont(&uiFace, font, 36)) for (;;);
+
+  OrbisUserServiceInitializeParams up; memset(&up, 0, sizeof(up));
+  up.priority = ORBIS_KERNEL_PRIO_FIFO_LOWEST;
+  sceUserServiceInitialize(&up);
+  int user = 0; sceUserServiceGetInitialUser(&user);
+  scePadInit();
+  int pad = scePadOpen(user, 0, 0, NULL);
+
+  // Elevated access is held only while reading/writing, then handed back.
+  bool ready = elevate();
+  if (!ready) snprintf(msg, sizeof(msg), "GoldHEN not detected. Load GoldHEN and reopen.");
+  else {
+    if (!loadFile(STORE, &store, sizeof(store)) || store.magic != MAGIC || store.count > MAXP) {
+      memset(&store, 0, sizeof(store));
+      store.magic = MAGIC;
+    }
+    if (!loadFile(DNSFILE, &dns, sizeof(dns)) || dns < 0 || dns >= NDNS) dns = 0;
+    restore();
+  }
+
+  sceNetCtlInit();
+  bool autoScan = false;
+  if (ready && elevate()) {
+    FILE *g = fopen(GUARD, "r");
+    if (g) {
+      fclose(g);
+      tone = 2;
+      snprintf(msg, sizeof(msg), "Last scan did not finish cleanly, so auto-scan is off. R1 turns it back on.");
+    } else autoScan = true;
+    restore();
+  }
+  int sel = 0, frame = 0;
+  bool dirty = true, dnsUnsaved = false;
+  uint32_t prev = 0;
+  bool confirmDelete = false;
+  for (;;) {
+    OrbisPadData d; memset(&d, 0, sizeof(d));
+    scePadReadState(pad, &d);
+    uint32_t hit = d.buttons & ~prev;
+    prev = d.buttons;
+    // holding the d-pad repeats it
+    const uint32_t DPAD = ORBIS_PAD_BUTTON_UP | ORBIS_PAD_BUTTON_DOWN | ORBIS_PAD_BUTTON_LEFT | ORBIS_PAD_BUTTON_RIGHT;
+    static uint32_t heldDir = 0;
+    static int heldFor = 0;
+    if ((d.buttons & DPAD) && (d.buttons & DPAD) == heldDir) {
+      if (++heldFor > 25 && heldFor % 6 == 0) hit |= heldDir;
+    } else { heldDir = d.buttons & DPAD; heldFor = 0; }
+    if (screen) {
+      if (hit) { dirty = true; addInput(hit); }
+      hit = 0;
+    } else if (ready && (hit & ORBIS_PAD_BUTTON_R1)) {
+      if (netStep) { tone = 2; snprintf(msg, sizeof(msg), "Still switching networks. Try again in a moment."); }
+      else if (store.count >= MAXP) { tone = 2; snprintf(msg, sizeof(msg), "List full. Delete one first."); }
+      else { screen = 1; listSel = 0; buildNearby(); autoScan = true; startScan(); }
+      dirty = true; hit = 0;
+    }
+    // while restarting, only moving around and picking a DNS are allowed
+    if (netStep) hit &= ORBIS_PAD_BUTTON_UP | ORBIS_PAD_BUTTON_DOWN | ORBIS_PAD_BUTTON_LEFT | ORBIS_PAD_BUTTON_RIGHT;
+    if (hit) { dirty = true; if (!netStep) tone = 0; }
+    if (hit && !(hit & ORBIS_PAD_BUTTON_TRIANGLE)) confirmDelete = false;
+    if (ready) {
+      if ((hit & ORBIS_PAD_BUTTON_UP) && sel > 0) sel--;
+      if ((hit & ORBIS_PAD_BUTTON_DOWN) && sel + 1 < (int)store.count) sel++;
+      if (hit & (ORBIS_PAD_BUTTON_LEFT | ORBIS_PAD_BUTTON_RIGHT)) {
+        dns = (dns + (hit & ORBIS_PAD_BUTTON_RIGHT ? 1 : NDNS - 1)) % NDNS;
+        dnsUnsaved = true;
+      }
+    }
+    // write the DNS choice once nothing else is using elevated access
+    if (dnsUnsaved && netStep < 2 && elevate()) {
+      saveFile(DNSFILE, &dns, sizeof(dns));
+      restore();
+      dnsUnsaved = false;
+    }
+    const uint32_t ACTIONS = ORBIS_PAD_BUTTON_CROSS | ORBIS_PAD_BUTTON_SQUARE | ORBIS_PAD_BUTTON_CIRCLE |
+                             ORBIS_PAD_BUTTON_TRIANGLE | ORBIS_PAD_BUTTON_OPTIONS;
+    if (ready && (hit & ACTIONS) && elevate()) {
+      if (hit & ORBIS_PAD_BUTTON_OPTIONS) doDns();
+      if (hit & ORBIS_PAD_BUTTON_SQUARE) doSave(sel);
+      if ((hit & ORBIS_PAD_BUTTON_CROSS) && store.count) doSwitch(sel);
+      if (hit & ORBIS_PAD_BUTTON_CIRCLE) {
+        static Profile u;
+        if (loadFile(UNDO, &u, sizeof(u))) { apply(u); undoing = true; }
+        else snprintf(msg, sizeof(msg), "Nothing to undo.");
+      }
+      if ((hit & ORBIS_PAD_BUTTON_TRIANGLE) && store.count) {
+        if (!confirmDelete) {
+          confirmDelete = true;
+          snprintf(msg, sizeof(msg), "Press TRIANGLE again to delete %s", ssidOf(store.p[sel]));
+        } else {
+          for (uint32_t i = sel; i + 1 < store.count; i++) store.p[i] = store.p[i + 1];
+          store.count--;
+          if (sel && sel >= (int)store.count) sel--;
+          confirmDelete = false;
+          snprintf(msg, sizeof(msg), saveFile(STORE, &store, sizeof(store)) ? "Deleted." : "FAILED to write file.");
+        }
+      }
+      restore();
+    }
+
+    if (netStep) { int before = netStep; stepRestart(); if (netStep != before) { dirty = true; if (!netStep) scanAge = 3600; } }
+    // scan shortly after opening, then about once a minute
+    if (autoScan && !netStep && !scanning && !surviveTimer && (frame == 60 || ++scanAge >= 3600)) startScan();
+    { int before = revert, was = screen; stepRevert(screen); if (before != revert || was != screen) dirty = true; }
+    if (retryPrompt) {  // wrong password: reopen the keyboard with what was typed
+      retryPrompt = false;
+      snprintf(joinSsid, sizeof(joinSsid), "%s", failedSsid);
+      snprintf(msg, sizeof(msg), "Could not connect to %s. Check the password and press Options.", failedSsid);
+      screen = 2; dirty = true;
+    }
+    // connecting screen ends only once there is a result (a failure reopens the keyboard above)
+    if (screen == 3 && !netStep && !revert) { screen = 0; dirty = true; }
+    if (stepScan()) {
+      dirty = true;
+      if (screen == 1) { buildNearby(); if (listSel >= nearbyCount) listSel = nearbyCount ? nearbyCount - 1 : 0; }
+    }
+    if (!netStep && frame % 120 == 0) { pollNet(); dirty = true; }
+    if (dirty) { renderScreen(sel); dirty = false; }
+    if (screen == 3) drawSpinner(frame, 914, 602);
+    else if (screen == 1) { if (scanning) drawScanDots(frame, nearbyCount); }
+    else if ((netStep || scanning) && screen == 0) drawSpinner(frame, 1712, 896);
+    memcpy(scene->Back(), canvas, sizeof(canvas));
+
+    scene->SubmitFlip(frame);
+    scene->FrameWait(frame);
+    scene->FrameBufferSwap();
+    frame++;
+  }
+}
