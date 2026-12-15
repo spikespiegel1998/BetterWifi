@@ -1,4 +1,6 @@
 // Portable software renderer for the 1920x1080 screen (also used for host previews)
+// The look follows the PS4's own Settings screens: blue gradient, light type, a list with a
+// white highlight on the selected row. Nothing here is copied from Sony; it is drawn from scratch.
 #pragma once
 #include <ft2build.h>
 #include FT_FREETYPE_H
@@ -10,7 +12,12 @@
 #define W 1920
 #define H 1080
 static uint32_t canvas[W * H];
-static FT_Face uiFace;
+static FT_Face uiFace;       // light, for most text
+static FT_Face uiFaceB;      // regular, for the selected row and titles (falls back to the light one)
+
+static const uint32_t WHITE = 0xFFFFFF, TXT = 0xEEF3FF, DIM = 0xA6B6DA, LINE = 0x5E74AB;
+static const uint32_t GOOD = 0x5CE0A8, WARN = 0xFFC857, BAD = 0xFF7B7B;
+static const uint32_t SOLID = 0x0B1634;  // dark bars that sit on top of the picture
 
 static inline void blend(int x, int y, uint32_t c, int a) {
   if (x < 0 || y < 0 || x >= W || y >= H || a <= 0) return;
@@ -21,12 +28,31 @@ static inline void blend(int x, int y, uint32_t c, int a) {
   uint32_t b = ((c & 255) * a + (d & 255) * (255 - a)) / 255;
   d = 0x80000000u | (r << 16) | (g << 8) | b;
 }
+
+// The background is drawn once and copied afterwards.
+static uint32_t bgCache[W * H];
+static bool bgReady = false;
 static void background() {
-  for (int y = 0; y < H; y++) {
-    uint32_t r = 14 - 8 * y / H, g = 19 - 11 * y / H, b = 36 - 20 * y / H;
-    for (int x = 0; x < W; x++) canvas[y * W + x] = 0x80000000u | (r << 16) | (g << 8) | b;
+  if (!bgReady) {
+    for (int y = 0; y < H; y++) {
+      float fy = y / (float)H;
+      for (int x = 0; x < W; x++) {
+        float fx = x / (float)W;
+        float t = 0.78f * fy + 0.22f * fx;               // darker toward the bottom right
+        float r = 26 + (7 - 26) * t, g = 58 + (15 - 58) * t, b = 124 + (38 - 124) * t;
+        float dx = (x - 1500) / 1100.0f, dy = (y - 140) / 800.0f;
+        float glow = 1 - sqrtf(dx * dx + dy * dy);       // soft light from the top right
+        if (glow > 0) { glow *= glow * 0.42f; r += 60 * glow; g += 112 * glow; b += 190 * glow; }
+        float wave = 0.028f * sinf(fx * 8.0f + fy * 3.2f + sinf(fy * 5.0f) * 1.4f);  // faint silky bands
+        r += r * wave; g += g * wave; b += b * wave;
+        bgCache[y * W + x] = 0x80000000u | ((int)(r > 255 ? 255 : r) << 16) | ((int)(g > 255 ? 255 : g) << 8) | (int)(b > 255 ? 255 : b);
+      }
+    }
+    bgReady = true;
   }
+  memcpy(canvas, bgCache, sizeof(canvas));
 }
+
 // anti-aliased rounded rectangle
 static void rrect(int x, int y, int w, int h, int rad, uint32_t c, int a = 255) {
   for (int j = 0; j < h; j++)
@@ -39,32 +65,74 @@ static void rrect(int x, int y, int w, int h, int rad, uint32_t c, int a = 255) 
       if (cov > 0) blend(x + i, y + j, c, (int)(a * cov));
     }
 }
+// distance from a point to the edge of a rounded rectangle centered on the origin (negative inside)
+static float sdRound(float px, float py, float hw, float hh, float r) {
+  float qx = fabsf(px) - hw + r, qy = fabsf(py) - hh + r;
+  float ox = fmaxf(qx, 0), oy = fmaxf(qy, 0);
+  return sqrtf(ox * ox + oy * oy) + fminf(fmaxf(qx, qy), 0) - r;
+}
+// thin outline of a rounded rectangle
+static void ring(int x, int y, int w, int h, int rad, float thick, uint32_t c, int a = 255) {
+  for (int j = -1; j <= h; j++)
+    for (int i = -1; i <= w; i++) {
+      float d = sdRound(i + 0.5f - w / 2.0f, j + 0.5f - h / 2.0f, w / 2.0f, h / 2.0f, rad);
+      float cov = thick / 2 + 0.5f - fabsf(d + thick / 2);
+      if (cov > 0) blend(x + i, y + j, c, (int)(a * (cov > 1 ? 1 : cov)));
+    }
+}
+// the selected row: a pale glass fill, a bright edge and a soft glow around it
+static void select_(int x, int y, int w, int h, int rad) {
+  const int G = 20;
+  for (int j = -G; j < h + G; j++)
+    for (int i = -G; i < w + G; i++) {
+      float d = sdRound(i + 0.5f - w / 2.0f, j + 0.5f - h / 2.0f, w / 2.0f, h / 2.0f, rad);
+      if (d > G) continue;
+      float a = 0;
+      if (d > 0) a = 0.30f * expf(-d / 6.5f) * (d < 1 ? d : 1);
+      else {
+        float fill = 0.17f * (d < -0.5f ? 1 : 0.5f - d);
+        float edge = 2.0f - fabsf(d + 2.0f); edge = edge < 0 ? 0 : edge > 1 ? 1 : edge;
+        a = fmaxf(fill, 0.95f * edge);
+      }
+      if (a > 0.004f) blend(x + i, y + j, WHITE, (int)(255 * (a > 1 ? 1 : a)));
+    }
+}
+static void hline(int x, int y, int w, uint32_t c, int a) { for (int i = 0; i < w; i++) blend(x + i, y, c, a); }
+
 static int nextCp(const unsigned char *&s) {
   int c = *s++, n = c >= 0xF0 ? 3 : c >= 0xE0 ? 2 : c >= 0xC0 ? 1 : 0;
   if (n) c &= 0x3F >> n;
   while (n-- && (*s & 0xC0) == 0x80) c = (c << 6) | (*s++ & 0x3F);
   return c;
 }
-static int textWidth(const char *str, int size) {
-  FT_Set_Pixel_Sizes(uiFace, 0, size);
+static FT_Face faceOf(bool bold) { return bold && uiFaceB ? uiFaceB : uiFace; }
+static int textWidth(const char *str, int size, bool bold = false) {
+  FT_Face f = faceOf(bold);
+  FT_Set_Pixel_Sizes(f, 0, size);
   int w = 0;
   for (const unsigned char *s = (const unsigned char *)str; *s;)
-    if (!FT_Load_Char(uiFace, nextCp(s), FT_LOAD_DEFAULT)) w += uiFace->glyph->advance.x >> 6;
+    if (!FT_Load_Char(f, nextCp(s), FT_LOAD_DEFAULT)) w += f->glyph->advance.x >> 6;
   return w;
 }
 // y is the baseline; text wider than maxW is cut off
-static void text(const char *str, int x, int y, int size, uint32_t c, int maxW = W) {
-  FT_Set_Pixel_Sizes(uiFace, 0, size);
+static void text(const char *str, int x, int y, int size, uint32_t c, int maxW = W, bool bold = false) {
+  FT_Face f = faceOf(bold);
+  FT_Set_Pixel_Sizes(f, 0, size);
   int start = x;
   for (const unsigned char *s = (const unsigned char *)str; *s;) {
-    if (FT_Load_Char(uiFace, nextCp(s), FT_LOAD_RENDER)) continue;
-    FT_GlyphSlot g = uiFace->glyph;
+    if (FT_Load_Char(f, nextCp(s), FT_LOAD_RENDER)) continue;
+    FT_GlyphSlot g = f->glyph;
     if (x - start + (g->advance.x >> 6) > maxW) break;
     for (int j = 0; j < (int)g->bitmap.rows; j++)
       for (int i = 0; i < (int)g->bitmap.width; i++)
         blend(x + g->bitmap_left + i, y - g->bitmap_top + j, c, g->bitmap.buffer[j * g->bitmap.pitch + i]);
     x += g->advance.x >> 6;
   }
+}
+static void textRight(const char *str, int right, int y, int size, uint32_t c, int maxW = W, bool bold = false) {
+  int w = textWidth(str, size, bold);
+  if (w > maxW) w = maxW;
+  text(str, right - w, y, size, c, maxW, bold);
 }
 static void line(float x0, float y0, float x1, float y1, float t, uint32_t c) {
   for (int y = (int)(fminf(y0, y1) - t); y <= fmaxf(y0, y1) + t; y++)
@@ -76,25 +144,59 @@ static void line(float x0, float y0, float x1, float y1, float t, uint32_t c) {
       if (cov > 0) blend(x, y, c, (int)(255 * (cov > 1 ? 1 : cov)));
     }
 }
+static void disc(float cx, float cy, float r, uint32_t c) {
+  for (int y = (int)(cy - r - 1); y <= cy + r + 1; y++)
+    for (int x = (int)(cx - r - 1); x <= cx + r + 1; x++) {
+      float cov = r + 0.5f - hypotf(x + 0.5f - cx, y + 0.5f - cy);
+      if (cov > 0) blend(x, y, c, (int)(255 * (cov > 1 ? 1 : cov)));
+    }
+}
+// part of a circle outline, angles in degrees (0 = right, 90 = down)
+static void arc(float cx, float cy, float r, float a0, float a1, float t, uint32_t c) {
+  const int n = 28;
+  for (int i = 0; i < n; i++) {
+    float p = (a0 + (a1 - a0) * i / n) * 0.0174533f, q = (a0 + (a1 - a0) * (i + 1) / n) * 0.0174533f;
+    line(cx + cosf(p) * r, cy + sinf(p) * r, cx + cosf(q) * r, cy + sinf(q) * r, t, c);
+  }
+}
+
 enum Glyph { G_CROSS, G_SQUARE, G_TRIANGLE, G_CIRCLE };
 static void button(Glyph g, int cx, int cy) {
-  rrect(cx - 24, cy - 24, 48, 48, 24, 0x222B45);
-  if (g == G_CROSS) { line(cx - 9, cy - 9, cx + 9, cy + 9, 4, 0x7EA8FF); line(cx + 9, cy - 9, cx - 9, cy + 9, 4, 0x7EA8FF); }
-  if (g == G_SQUARE) { uint32_t c = 0xF29AD0; line(cx - 9, cy - 9, cx + 9, cy - 9, 4, c); line(cx + 9, cy - 9, cx + 9, cy + 9, 4, c);
-    line(cx + 9, cy + 9, cx - 9, cy + 9, 4, c); line(cx - 9, cy + 9, cx - 9, cy - 9, 4, c); }
-  if (g == G_TRIANGLE) { uint32_t c = 0x5FE0B0; line(cx, cy - 12, cx + 12, cy + 9, 4, c); line(cx + 12, cy + 9, cx - 12, cy + 9, 4, c); line(cx - 12, cy + 9, cx, cy - 12, 4, c); }
-  if (g == G_CIRCLE) for (int y = -14; y <= 14; y++) for (int x = -14; x <= 14; x++) {
-    float cov = 2.5f - fabsf(hypotf(x, y) - 11); if (cov > 0) blend(cx + x, cy + y, 0xFF7B7B, (int)(255 * (cov > 1 ? 1 : cov))); }
+  ring(cx - 24, cy - 24, 48, 48, 24, 2.2f, WHITE, 200);
+  const uint32_t c = WHITE;
+  if (g == G_CROSS) { line(cx - 9, cy - 9, cx + 9, cy + 9, 3.4f, c); line(cx + 9, cy - 9, cx - 9, cy + 9, 3.4f, c); }
+  if (g == G_SQUARE) { line(cx - 9, cy - 9, cx + 9, cy - 9, 3.4f, c); line(cx + 9, cy - 9, cx + 9, cy + 9, 3.4f, c);
+    line(cx + 9, cy + 9, cx - 9, cy + 9, 3.4f, c); line(cx - 9, cy + 9, cx - 9, cy - 9, 3.4f, c); }
+  if (g == G_TRIANGLE) { line(cx, cy - 12, cx + 12, cy + 9, 3.4f, c); line(cx + 12, cy + 9, cx - 12, cy + 9, 3.4f, c); line(cx - 12, cy + 9, cx, cy - 12, 3.4f, c); }
+  if (g == G_CIRCLE) arc(cx, cy, 11, 0, 360, 3.4f, c);
+}
+// a shoulder button or Options, in a small outlined pill
+static void pill(int x, int y, int w, const char *label, int size, bool lit = false) {
+  rrect(x, y, w, 48, 24, WHITE, lit ? 70 : 28);
+  ring(x, y, w, 48, 24, 2.0f, WHITE, lit ? 255 : 170);
+  text(label, x + w / 2 - textWidth(label, size, true) / 2, y + 32, size, WHITE, W, true);
 }
 
 struct Nearby { char ssid[33]; int percent, bands, saved; };
 static const char *bandName(int b) { return b == 3 ? "2.4 + 5 GHz" : b == 2 ? "5 GHz" : b == 1 ? "2.4 GHz" : ""; }
 static void bars(int x, int y, int p, uint32_t on) {
   int lit = p > 75 ? 4 : p > 50 ? 3 : p > 25 ? 2 : p > 0 ? 1 : 0;
-  for (int b = 0; b < 4; b++) rrect(x + b * 13, y + 52 - b * 9, 9, 14 + b * 9, 4, b < lit ? on : 0x3D4666);
+  for (int b = 0; b < 4; b++) rrect(x + b * 11, y + 38 - b * 8, 8, 12 + b * 8, 3, b < lit ? on : 0x7F92C4, b < lit ? 255 : 90);
+}
+// a network jack, for the cable entry
+static void jack(int cx, int cy, uint32_t c) {
+  const float t = 3.0f;
+  float px[8] = {-18, 18, 18, 9, 9, -9, -9, -18}, py[8] = {-12, -12, 5, 5, 13, 13, 5, 5};
+  for (int i = 0; i < 8; i++) line(cx + px[i], cy + py[i], cx + px[(i + 1) % 8], cy + py[(i + 1) % 8], t, c);
+  for (int i = 0; i < 4; i++) line(cx - 9 + i * 6, cy - 12, cx - 9 + i * 6, cy - 4, 2.6f, c);
+}
+// the Wi-Fi symbol: a dot and three arcs
+static void wifiIcon(int cx, int cy, uint32_t c) {
+  disc(cx, cy + 15, 3.6f, c);
+  for (int i = 1; i <= 3; i++) arc(cx, cy + 15, 7.5f + i * 9.0f, 232, 308, 3.2f, c);
 }
 
-// five pointed star: gold when filled, a thin outline when not
+// five pointed star: filled when a favorite, a thin outline when not
 static void star(int cx, int cy, bool filled) {
   float px[10], py[10];
   for (int i = 0; i < 10; i++) {
@@ -102,7 +204,7 @@ static void star(int cx, int cy, bool filled) {
     px[i] = cx + cosf(an) * r; py[i] = cy + sinf(an) * r;
   }
   if (!filled) {
-    for (int i = 0; i < 10; i++) line(px[i], py[i], px[(i + 1) % 10], py[(i + 1) % 10], 2.5f, 0x8B94B3);
+    for (int i = 0; i < 10; i++) line(px[i], py[i], px[(i + 1) % 10], py[(i + 1) % 10], 2.3f, DIM);
     return;
   }
   for (int y = cy - 20; y <= cy + 20; y++)
@@ -114,8 +216,17 @@ static void star(int cx, int cy, bool filled) {
           if ((py[i] > qy) != (py[j] > qy) && qx < (px[j] - px[i]) * (qy - py[i]) / (py[j] - py[i]) + px[i]) in = !in;
         hits += in;
       }
-      if (hits) blend(x, y, 0xFFC857, 255 * hits / 9);
+      if (hits) blend(x, y, WARN, 255 * hits / 9);
     }
+}
+
+// Title block shared by every screen: a ringed icon, the title, and a line of small print.
+static void header(const char *title, const char *sub, uint32_t subColor = DIM) {
+  ring(100, 84, 76, 76, 38, 2.4f, WHITE, 210);
+  wifiIcon(138, 106, WHITE);
+  text(title, 204, 136, 54, WHITE, 1400, true);
+  if (sub && sub[0]) text(sub, 206, 182, 28, subColor, 1600);
+  hline(100, 206, 1720, LINE, 90);
 }
 
 // The message bar can fade out: keep the strip with and without it, and mix the two.
@@ -135,115 +246,117 @@ static void fadeBar() {
 struct UiState {
   int bands[10];
   int fav[10];
+  int wired[10];                       // 1 = this entry is the cable, not a Wi-Fi network
   int count, sel;
   const char *names[10];
   int connected;                       // index of the network in use, or -1
   int signal[10];                      // strength in percent, 0 = not seen
   int scanned;                         // a scan has completed
+  int online, onCable;                 // the PS4 has an address, and it is on the cable
   const char *ssid, *ip;               // live connection ("" if none)
-  const char *password, *dns1, *dns2;  // details of the selected profile
+  const char *rowLabel[3], *rowValue[3];  // details of the selected entry
   const char *dnsChoice, *msg;
   const char *realName;                // the network's own name, if the selected one was renamed
   int tone;                            // 0 info, 1 good, 2 problem, 3 working
   int menu, menuSel, menuConfirm;      // the Options panel
-  int inUse;                           // dns1 / dns2 are what the console is using now
+  const char *forgetText;              // third item of the Options panel
   const char *update;                  // notice about a newer release, or ""
   int updateReady;                     // a newer release can be downloaded
   int dnsMode;                         // Cross sets the DNS instead of switching
 };
 
 static void drawUi(const UiState &u) {
-  const uint32_t CARD = 0x171E33, ACC = 0x4F7DFF, WHITE = 0xF4F6FF, DIM = 0x8B94B3, GOOD = 0x3DDC97;
   char buf[200];
   background();
-  text("BetterWifi", 100, 130, 60, WHITE);
-  if (u.update && u.update[0]) text(u.update, 102, 175, 28, 0xFFC857, 1700);
-  else text("Saved networks for your PS4", 102, 175, 28, DIM);
+  header("BetterWifi", u.update && u.update[0] ? u.update : "Saved connections for your PS4", u.update && u.update[0] ? WARN : DIM);
 
-  bool on = u.ip[0] != 0;
-  if (on) snprintf(buf, sizeof(buf), "%.32s   %s", u.ssid, u.ip);
+  // what the PS4 is connected to now, top right
+  if (u.online) snprintf(buf, sizeof(buf), "%.32s    %s", u.onCable ? "Wired" : u.ssid, u.ip);
   else snprintf(buf, sizeof(buf), "Not connected");
-  int pw = textWidth(buf, 28) + 90;
-  rrect(1820 - pw, 90, pw, 62, 31, CARD);
-  rrect(1820 - pw + 28, 112, 18, 18, 9, on ? GOOD : 0xFF7B7B);
-  text(buf, 1820 - pw + 62, 131, 28, WHITE);
+  textRight(buf, 1820, 132, 30, TXT, 900);
+  disc(1820 - textWidth(buf, 30) - 28, 121, 8, u.online ? GOOD : BAD);
 
   if (!u.count) {
-    rrect(100, 230, 1000, 600, 28, CARD);
-    text("No networks saved yet", 180, 480, 44, WHITE);
-    text("Press R1 to add one, or Square to save this one.", 180, 545, 28, DIM);
+    rrect(100, 240, 1000, 560, 22, 0x050B1E, 90);
+    text("Nothing saved yet", 160, 480, 46, WHITE, 900, true);
+    text("Press R1 to add a Wi-Fi network, or Square to save", 160, 545, 28, DIM, 900);
+    text("the connection this PS4 is using now.", 160, 585, 28, DIM, 900);
   }
   int first = u.sel > 5 ? u.sel - 5 : 0;
   for (int i = first; i < u.count && i < first + 6; i++) {
-    int y = 230 + (i - first) * 102;
+    int y = 236 + (i - first) * 94;
     bool s = i == u.sel;
-    if (s) rrect(96, y - 4, 1008, 96, 26, ACC);
-    rrect(100, y, 1000, 88, 22, s ? 0x222C4E : CARD);
-    // signal bars: white up to the live strength, gray otherwise
+    if (s) select_(100, y, 1000, 84, 20);
+    else if (i + 1 < u.count && i + 1 < first + 6 && i + 1 != u.sel) hline(132, y + 89, 936, LINE, 70);
     int p = u.signal[i];
-    bars(130, y, p, WHITE);
-    bool away = u.scanned && !p && i != u.connected;
-    text(u.names[i], 208, y + 56, 36, away ? DIM : s ? WHITE : 0xC9CFE6, 440);
-    star(682, y + 44, u.fav[i]);
-    if (!away) text(bandName(u.bands[i]), 730, y + 53, 24, DIM, 150);
-    if (away) text("Not in range", 900, y + 53, 24, DIM);
+    bool away = !u.wired[i] && u.scanned && !p && i != u.connected;
+    uint32_t ink = away ? DIM : s ? WHITE : TXT;
+    if (u.wired[i]) jack(158, y + 42, ink); else bars(136, y + 14, p, ink);
+    text(u.names[i], 214, y + 54, 36, ink, 470, s);
+    if (!u.wired[i]) star(722, y + 43, u.fav[i]);
     if (i == u.connected) {
-      rrect(890, y + 24, 180, 40, 20, GOOD, 45);
-      text("Connected", 914, y + 52, 24, GOOD);
-    }
+      textRight("Connected", 1060, y + 52, 26, GOOD);
+      disc(1060 - textWidth("Connected", 26) - 22, y + 43, 7, GOOD);
+    } else if (u.wired[i]) textRight("Cable", 1060, y + 52, 26, DIM);
+    else if (away) textRight("Not in range", 1060, y + 52, 26, DIM);
+    else textRight(bandName(u.bands[i]), 1060, y + 52, 26, DIM, 180);
   }
   if (u.count > 6) {
     snprintf(buf, sizeof(buf), "%d of %d", u.sel + 1, u.count);
-    text(buf, 1010, 867, 24, DIM);
+    text(buf, 100, 842, 24, DIM);
   }
 
-  rrect(1150, 230, 670, 600, 28, CARD);
-  if (u.count) {
-    text(u.names[u.sel], 1195, 305, 42, WHITE, 580);
-    if (u.realName) text(u.realName, 1197, 337, 22, DIM, 580);
-    const char *label[3] = {"PASSWORD", u.inUse ? "PRIMARY DNS (IN USE)" : "PRIMARY DNS (SAVED)",
-                            u.inUse ? "SECONDARY DNS (IN USE)" : "SECONDARY DNS (SAVED)"};
-    const char *val[3] = {u.password, u.dns1, u.dns2};
+  // right side: either the Options panel, or the details of the selected entry
+  if (u.menu) {
+    const char *item[3] = {"Rename", "Custom DNS", u.forgetText};
+    rrect(1150, 236, 670, 590, 22, 0x050B1E, 120);
+    text(u.count ? u.names[u.sel] : "Options", 1190, 300, 38, WHITE, 590, true);
+    hline(1190, 330, 590, LINE, 100);
     for (int i = 0; i < 3; i++) {
-      text(label[i], 1195, 375 + i * 92, 22, DIM);
-      text(val[i], 1195, 415 + i * 92, 32, WHITE, 580);
+      int y = 356 + i * 100;
+      bool s = i == u.menuSel, off = !u.count && (i == 0 || i == 2);
+      if (s) select_(1172, y, 626, 84, 20);
+      text(item[i], 1210, y + 54, 34, off ? DIM : i == 2 && !s ? BAD : WHITE, 560, s);
+    }
+    button(G_CROSS, 124, 1010); text("Select", 162, 1020, 28, TXT);
+    button(G_CIRCLE, 340, 1010); text("Close", 378, 1020, 28, TXT);
+    return;
+  }
+  rrect(1150, 236, 670, 590, 22, 0x050B1E, 100);
+  if (u.count) {
+    text(u.names[u.sel], 1190, 300, 38, WHITE, 590, true);
+    if (u.realName) text(u.realName, 1192, 328, 22, DIM, 590);
+    hline(1190, 340, 590, LINE, 100);
+    for (int i = 0; i < 3; i++) {
+      int y = 352 + i * 76;
+      text(u.rowLabel[i], 1190, y + 46, 24, DIM, 345);
+      textRight(u.rowValue[i], 1780, y + 46, 30, WHITE, 240);
+      hline(1190, y + 75, 590, LINE, 60);
     }
   }
-  rrect(1185, 670, 600, 130, 22, 0x0E1326);
-  text("DNS  (LEFT / RIGHT)", 1215, 712, 22, DIM);
-  text("<", 1215, 770, 36, ACC);
-  text(u.dnsChoice, 1255, 767, 27, WHITE, 480);
-  text(">", 1745, 770, 36, ACC);
+  // DNS picker
+  if (u.dnsMode) select_(1172, 618, 626, 168, 20);
+  text("DNS  (LEFT / RIGHT)", 1210, 664, 24, DIM);
+  text("<", 1210, 744, 38, u.dnsMode ? WHITE : DIM);
+  text(u.dnsChoice, 1262, 741, 29, WHITE, 470, u.dnsMode);
+  textRight(">", 1768, 744, 38, u.dnsMode ? WHITE : DIM);
 
-  uint32_t tone = u.tone == 1 ? GOOD : u.tone == 2 ? 0xFF7B7B : u.tone == 3 ? 0xFFC857 : ACC;
+  uint32_t tone = u.tone == 1 ? GOOD : u.tone == 2 ? BAD : u.tone == 3 ? WARN : 0x7EA8FF;
   if (u.msg[0]) {
     memcpy(barUnder, canvas + BAR_Y * W, sizeof(barUnder));
-    rrect(100, 884, 1720, 68, 20, CARD);
-    rrect(120, 900, 8, 36, 4, tone);
+    rrect(100, 884, 1720, 68, 20, SOLID);
+    ring(100, 884, 1720, 68, 20, 1.6f, WHITE, 60);
+    rrect(122, 900, 7, 36, 3, tone);
     text(u.msg, 152, 929, 28, WHITE, 1540);
     memcpy(barOver, canvas + BAR_Y * W, sizeof(barOver));
     if (barAlpha < 255) fadeBar();
   }
 
-  if (u.menu) {
-    const char *item[3] = {"Rename", "Custom DNS",
-                           u.menuConfirm ? "Press again to forget" : "Forget Wi-Fi"};
-    rrect(1150, 230, 670, 600, 28, 0x222B45);
-    text(u.count ? u.names[u.sel] : "Options", 1195, 292, 36, WHITE, 580);
-    for (int i = 0; i < 3; i++) {
-      int y = 344 + i * 90;
-      bool s = i == u.menuSel, off = !u.count && (i == 0 || i == 2);
-      if (s) rrect(1175, y, 620, 76, 18, ACC);
-      text(item[i], 1205, y + 49, 32, off ? DIM : i == 2 && !s ? 0xFF7B7B : WHITE, 560);
-    }
-    button(G_CROSS, 124, 1010); text("Select", 162, 1020, 28, DIM);
-    button(G_CIRCLE, 340, 1010); text("Close", 378, 1020, 28, DIM);
-    return;
-  }
   const char *hint[3] = {u.dnsMode ? "Set DNS" : "Switch", "Save current", u.count && u.fav[u.sel] ? "Unfavorite" : "Favorite"};
   for (int i = 0, x = 124; i < 3; i++) {  // cross, square, triangle
+    if (i == 2 && (!u.count || u.wired[u.sel])) break;  // nothing to favorite, or the cable
     button((Glyph)i, x, 1010);
-    text(hint[i], x + 38, 1020, 28, DIM);
+    text(hint[i], x + 38, 1020, 28, TXT);
     x += 38 + textWidth(hint[i], 28) + 56;
   }
   const char *key[3] = {"R1", "OPTIONS", "R3"};
@@ -252,19 +365,17 @@ static void drawUi(const UiState &u) {
   int x = 1820;
   for (int i = 2; i >= 0; i--) x -= box[i] + 14 + textWidth(does[i], 28) + (i ? 40 : 0);
   for (int i = 0; i < 3; i++) {
-    int size = i == 1 ? 22 : 24;
-    rrect(x, 986, box[i], 48, 24, i == 2 && u.updateReady ? 0x4F7DFF : 0x222B45);
-    text(key[i], x + box[i] / 2 - textWidth(key[i], size) / 2, i == 1 ? 1018 : 1019, size, WHITE);
-    text(does[i], x + box[i] + 14, 1020, 28, DIM);
+    pill(x, 986, box[i], key[i], i == 1 ? 21 : 24, i == 2 && u.updateReady);
+    text(does[i], x + box[i] + 14, 1020, 28, TXT);
     x += box[i] + 14 + textWidth(does[i], 28) + 40;
   }
 }
 
 // three pulsing dots at the right end of the message bar; cheap enough for every frame
 static void drawSpinner(int frame, int x, int y) {
-  rrect(x, y, 92, 44, 8, 0x171E33);
+  rrect(x, y, 92, 44, 8, SOLID);
   for (int i = 0; i < 3; i++)
-    rrect(x + 10 + i * 28, y + 14, 16, 16, 8, 0xFFC857, (frame / 15) % 3 == i ? 255 : 80);
+    rrect(x + 10 + i * 28, y + 14, 16, 16, 8, WARN, (frame / 15) % 3 == i ? 255 : 80);
 }
 
 // ---- add network screens --------------------------------------------------
@@ -279,103 +390,99 @@ static char kbChar(int page, int row, int col, bool shift) {
 
 static int scanTextX() { return 960 - (textWidth("Scanning", 44) + 112) / 2; }
 static void drawNearby(const Nearby *n, int count, int sel, int scanning) {
-  const uint32_t CARD = 0x171E33, ACC = 0x4F7DFF, WHITE = 0xF4F6FF, DIM = 0x8B94B3;
   background();
-  text("Add a network", 100, 130, 60, WHITE);
-  if (!scanning) text("Pick a password-protected network nearby", 102, 175, 28, DIM);
-  else if (count) text("Scanning", 102, 175, 28, DIM);
+  header("Add a network", !scanning ? "Pick a password-protected network nearby" : count ? "Scanning" : "");
   if (!count && scanning) text("Scanning", scanTextX(), 500, 44, WHITE);
   else if (!count) text("Nothing found yet. The list refreshes on its own.", 180, 480, 36, DIM);
   int first = sel > 6 ? sel - 6 : 0;
   for (int i = first; i < count && i < first + 7; i++) {
-    int y = 215 + (i - first) * 100;
+    int y = 232 + (i - first) * 96;
     bool s = i == sel;
-    if (s) rrect(96, y - 4, 1728, 96, 26, ACC);
-    rrect(100, y, 1720, 88, 22, s ? 0x222C4E : CARD);
-    bars(130, y, n[i].percent, WHITE);
-    text(n[i].ssid, 208, y + 56, 36, WHITE, 1000);
-    text(bandName(n[i].bands), 1300, y + 54, 28, DIM);
+    if (s) select_(100, y, 1720, 84, 20);
+    else hline(132, y + 89, 1656, LINE, 60);
+    bars(136, y + 14, n[i].percent, s ? WHITE : TXT);
+    text(n[i].ssid, 214, y + 54, 36, s ? WHITE : TXT, 1000, s);
+    text(bandName(n[i].bands), 1300, y + 53, 27, DIM);
     char pct[8]; snprintf(pct, sizeof(pct), "%d%%", n[i].percent);
-    text(pct, 1530, y + 54, 28, DIM);
-    if (n[i].saved) text("Saved", 1680, y + 54, 26, 0x3DDC97);
+    text(pct, 1530, y + 53, 27, DIM);
+    if (n[i].saved) text("Saved", 1680, y + 53, 26, GOOD);
   }
-  button(G_CROSS, 124, 1010); text("Choose", 162, 1020, 28, DIM);
-  button(G_CIRCLE, 340, 1010); text("Back", 378, 1020, 28, DIM);
+  button(G_CROSS, 124, 1010); text("Choose", 162, 1020, 28, TXT);
+  button(G_CIRCLE, 340, 1010); text("Back", 378, 1020, 28, TXT);
 }
 
 static void drawKeyboard(const char *ssid, const char *pass, int row, int col, int page, bool shift, bool show, const char *error, bool rename = false) {
-  const uint32_t CARD = 0x171E33, ACC = 0x4F7DFF, WHITE = 0xF4F6FF, DIM = 0x8B94B3;
   background();
-  text(rename ? "Rename" : "Password", 100, 130, 60, WHITE);
-  text(ssid, 102, 175, 28, DIM, 1700);
-  rrect(100, 210, 1720, 110, 24, CARD);
+  header(rename ? "Rename" : "Password", ssid);
+  rrect(100, 232, 1720, 104, 22, 0x050B1E, 120);
+  ring(100, 232, 1720, 104, 22, 2.0f, WHITE, 150);
   char shown[64];
   size_t n = strlen(pass);
   for (size_t i = 0; i < n; i++) shown[i] = show ? pass[i] : '*';
   shown[n] = 0;
-  if (n) text(shown, 140, 278, 34, WHITE, 1500);
-  else text(rename ? "Leave empty to use the network's own name" : "8 to 63 characters", 140, 278, 34, DIM);
+  if (n) text(shown, 140, 298, 36, WHITE, 1500);
+  else text(rename ? "Leave empty to use the network's own name" : "8 to 63 characters", 140, 298, 36, DIM);
   char cnt[8]; snprintf(cnt, sizeof(cnt), "%d", (int)n);
-  text(cnt, 1740, 278, 28, DIM);
+  textRight(cnt, 1780, 298, 28, DIM);
   for (int r = 0; r < 4; r++)
     for (int c = 0; KB[page][r][c]; c++) {
-      int x = 220 + c * 150, y = 365 + r * 125;
+      int x = 220 + c * 150, y = 380 + r * 118;
       bool s = r == row && c == col;
-      rrect(x, y, 130, 105, 20, s ? ACC : CARD);
+      if (s) select_(x, y, 130, 98, 18);
+      else { rrect(x, y, 130, 98, 18, 0x050B1E, 110); ring(x, y, 130, 98, 18, 1.4f, WHITE, 50); }
       char k[2] = {kbChar(page, r, c, shift), 0};
-      text(k, x + 65 - textWidth(k, 46) / 2, y + 68, 46, WHITE);
+      text(k, x + 65 - textWidth(k, 46, s) / 2, y + 64, 46, WHITE, W, s);
     }
-  if (error[0]) text(error, 220, 905, 30, 0xFF7B7B, 1500);
-  button(G_CROSS, 124, 965); text("Type", 162, 975, 28, DIM);
-  button(G_SQUARE, 290, 965); text("Delete", 328, 975, 28, DIM);
-  button(G_TRIANGLE, 488, 965); text("Space", 526, 975, 28, DIM);
-  button(G_CIRCLE, 680, 965); text("Back", 718, 975, 28, DIM);
-  text(shift ? "L3: lowercase" : "L3: CAPITALS", 870, 975, 28, DIM);
-  text(page ? "R3: letters" : "R3: symbols", 1130, 975, 28, DIM);
-  if (!rename) text(show ? "L2: hide" : "L2: show", 1360, 975, 28, DIM);
-  rrect(1540, 942, 280, 48, 24, ACC);
-  text(rename ? "OPTIONS: save" : "OPTIONS: connect", 1560, 975, 26, WHITE);
+  if (error[0]) text(error, 220, 880, 30, BAD, 1500);
+  button(G_CROSS, 124, 965); text("Type", 162, 975, 28, TXT);
+  button(G_SQUARE, 290, 965); text("Delete", 328, 975, 28, TXT);
+  button(G_TRIANGLE, 488, 965); text("Space", 526, 975, 28, TXT);
+  button(G_CIRCLE, 680, 965); text("Back", 718, 975, 28, TXT);
+  text(shift ? "L3: lowercase" : "L3: CAPITALS", 870, 975, 27, DIM);
+  text(page ? "R3: letters" : "R3: symbols", 1130, 975, 27, DIM);
+  if (!rename) text(show ? "L2: hide" : "L2: show", 1350, 975, 27, DIM);
+  pill(1500, 942, 320, rename ? "OPTIONS: save" : "OPTIONS: connect", 25, true);
 }
 
 static const char DNSKEYS[] = "123456789.0<";
 static void drawDnsEntry(const char *first, const char *second, int field, int key, const char *error) {
-  const uint32_t CARD = 0x171E33, ACC = 0x4F7DFF, WHITE = 0xF4F6FF, DIM = 0x8B94B3;
   background();
-  text("Custom DNS", 100, 130, 60, WHITE);
-  text("Applies to your current network, and is remembered as a choice", 102, 175, 28, DIM);
+  header("Custom DNS", "Applies to your current connection, and is remembered as a choice");
   const char *label[2] = {"PRIMARY", "SECONDARY (OPTIONAL)"}, *val[2] = {first, second};
   for (int i = 0; i < 2; i++) {
     int y = 250 + i * 200;
-    if (i == field) rrect(96, y - 4, 858, 168, 30, ACC);
-    rrect(100, y, 850, 160, 26, CARD);
+    rrect(100, y, 850, 160, 22, 0x050B1E, 120);
+    if (i == field) select_(100, y, 850, 160, 22); else ring(100, y, 850, 160, 22, 1.4f, WHITE, 50);
     text(label[i], 140, y + 48, 24, DIM);
-    text(val[i], 140, y + 122, 56, WHITE, 780);
+    text(val[i], 140, y + 122, 56, WHITE, 780, i == field);
   }
   for (int i = 0; i < 12; i++) {
     int x = 1120 + i % 3 * 230, y = 250 + i / 3 * 140;
-    rrect(x, y, 210, 120, 22, i == key ? ACC : CARD);
+    if (i == key) select_(x, y, 210, 120, 20);
+    else { rrect(x, y, 210, 120, 20, 0x050B1E, 110); ring(x, y, 210, 120, 20, 1.4f, WHITE, 50); }
     char k[4] = {DNSKEYS[i], 0};
     const char *t = DNSKEYS[i] == '<' ? "Del" : k;
-    text(t, x + 105 - textWidth(t, 44) / 2, y + 76, 44, WHITE);
+    text(t, x + 105 - textWidth(t, 44, i == key) / 2, y + 76, 44, WHITE, W, i == key);
   }
-  if (error[0]) text(error, 100, 870, 30, 0xFF7B7B, 1700);
-  button(G_CROSS, 124, 965); text("Type", 162, 975, 28, DIM);
-  button(G_SQUARE, 290, 965); text("Delete", 328, 975, 28, DIM);
-  button(G_TRIANGLE, 488, 965); text("Other box", 526, 975, 28, DIM);
-  button(G_CIRCLE, 740, 965); text("Cancel", 778, 975, 28, DIM);
-  text("OPTIONS: apply", 1560, 975, 26, WHITE);
+  if (error[0]) text(error, 100, 870, 30, BAD, 1700);
+  button(G_CROSS, 124, 965); text("Type", 162, 975, 28, TXT);
+  button(G_SQUARE, 290, 965); text("Delete", 328, 975, 28, TXT);
+  button(G_TRIANGLE, 488, 965); text("Other box", 526, 975, 28, TXT);
+  button(G_CIRCLE, 740, 965); text("Cancel", 778, 975, 28, TXT);
+  pill(1560, 942, 260, "OPTIONS: apply", 25, true);
 }
 
 static void drawConnecting(const char *title, const char *ssid) {
   background();
-  rrect(460, 380, 1000, 320, 32, 0x171E33);
-  text(title, 960 - textWidth(title, 36) / 2, 468, 36, 0x8B94B3);
-  int w = textWidth(ssid, 54);
-  text(ssid, w < 900 ? 960 - w / 2 : 510, 550, 54, 0xF4F6FF, 900);
+  rrect(460, 380, 1000, 320, 28, SOLID);
+  ring(460, 380, 1000, 320, 28, 1.8f, WHITE, 70);
+  text(title, 960 - textWidth(title, 36) / 2, 468, 36, DIM);
+  int w = textWidth(ssid, 54, true);
+  text(ssid, w < 900 ? 960 - w / 2 : 510, 550, 54, WHITE, 900, true);
 }
 
 // where the loading dots go on the "add network" screen: right after the word "Scanning"
 static void drawScanDots(int frame, int count) {
-  if (count) drawSpinner(frame, 102 + textWidth("Scanning", 28) + 14, 144);
+  if (count) drawSpinner(frame, 206 + textWidth("Scanning", 28) + 14, 152);
   else drawSpinner(frame, scanTextX() + textWidth("Scanning", 44) + 20, 463);
 }

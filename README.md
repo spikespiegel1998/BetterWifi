@@ -1,6 +1,6 @@
 # BetterWifi
 
-Save several Wi-Fi networks on a PS4 running GoldHEN and switch between them.
+Save several Wi-Fi networks, and your cable setup, on a PS4 running GoldHEN and switch between them.
 
 ![Main screen](screenshots/main.png)
 
@@ -11,6 +11,8 @@ Save several Wi-Fi networks on a PS4 running GoldHEN and switch between them.
 **Firmware:** tested on 12.50. A user reports it works on 14.02. One user on 13.52 reported their console shutting off; the cause isn't known yet.
 
 ## Features
+- **Wired (LAN cable) entry:** save your cable setup with its own DNS and switch between the cable and any saved Wi-Fi network without retyping a password. Saving the cable doesn't touch your saved Wi-Fi
+- Looks like the PS4's own Settings screens
 - Tells you when a newer release is on GitHub (it contacts GitHub when it opens), and can download it to `/data/pkg/` for you to install
 - Forget a network: removes it from the list, and from the PS4 if that's the one it's set up on
 - nanoDNS preset (127.0.0.1) for people running the [nanoDNS](https://github.com/drakmor/nanoDNS) payload
@@ -52,6 +54,7 @@ Save several Wi-Fi networks on a PS4 running GoldHEN and switch between them.
 On the keyboard: L3 capitals, R3 symbols, L2 show/hide, Options connect.
 
 ## Known limits
+- The Wired entry is new and has been tested only against a simulation, not yet on a console with a cable. It keeps the connection type, IP, DNS and proxy. Link speed and MTU stay as set in PS4 Settings. To save it: plug in the cable, let the PS4 connect, open BetterWifi and press Square.
 - No open, hidden, WEP or username-based (enterprise) networks from the app. Set those up in PS4 Settings, then press Square.
 - One crash (CE-34878-0) happened during scan testing and its cause was never found. If the app crashes while scanning, please report it.
 
@@ -62,7 +65,7 @@ Install the [OpenOrbis PS4 Toolchain](https://github.com/OpenOrbis/OpenOrbis-PS4
 - [OpenOrbis](https://github.com/OpenOrbis): toolchain and graphics sample code (GPL-3.0)
 - [GoldHEN](https://github.com/GoldHEN/GoldHEN_Plugins_SDK): syscall interface (MIT)
 - [oct0xor](https://github.com/oct0xor/ps4_registry_editor): PS4 registry key IDs
-- Gontserrat font (SIL Open Font License)
+- Fira Sans font (SIL Open Font License, see assets/fonts/OFL-FiraSans.txt)
 
 Built with help from Claude, an AI model by Anthropic.
 

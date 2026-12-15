@@ -74,6 +74,22 @@ static void restore() {  // and undo it once the last user is done
 
 static const char *ssidOf(const Profile &p) { return p.v[0].s; }
 
+// The cable is kept in the same list, under a name no Wi-Fi network can have.
+#define WIRED_ID "\x01wired"
+#define WIRED_NAME "Wired (LAN cable)"
+static const char *shownName(const char *ssid) { return !strcmp(ssid, WIRED_ID) ? WIRED_NAME : ssid; }
+
+// what the PS4 reports about its connection right now (see pollNet)
+static char liveSsid[40] = "", liveIp[20] = "";
+static int liveSignal = 0;  // percent, for the network in use
+static int liveBand = 0;
+static int liveDevice = -1;
+static bool liveWired = false;  // online, and not on Wi-Fi
+static char undoTarget[40] = "";  // what the undo backup was connected to: a network name or the cable
+static int keyIndex(int32_t id);
+static bool wiredNow(const Profile &cur);
+static void makeWired(Profile &p);
+
 // Favorites are kept by network name in their own file, and listed first.
 #define FAVFILE "/data/wifiprofiles_fav.bin"
 struct Favs { uint32_t magic; char ssid[MAXP][33]; };
@@ -112,7 +128,7 @@ static Nicks nicks;
 static const char *nickOf(const char *ssid) {
   for (int i = 0; i < MAXP; i++)
     if (nicks.e[i].name[0] && !strcmp(nicks.e[i].ssid, ssid)) return nicks.e[i].name;
-  return ssid;
+  return shownName(ssid);
 }
 // an empty name, or the network's own name, removes the nickname
 static void setNick(const char *ssid, const char *name) {
@@ -174,16 +190,25 @@ static bool loadFile(const char *path, void *d, size_t n) {
 // Needs elevated access.
 static void suggestSave() {
   static Profile cur;
-  if (readCurrent(cur) || !ssidOf(cur)[0]) return;
-  for (uint32_t i = 0; i < store.count; i++) if (!strcmp(ssidOf(store.p[i]), ssidOf(cur))) return;
-  snprintf(msg, sizeof(msg), "Press Square to save the network you are set up on now.");
+  if (readCurrent(cur)) return;
+  bool cable = wiredNow(cur);
+  const char *id = cable ? WIRED_ID : ssidOf(cur);
+  if (!id[0]) return;
+  for (uint32_t i = 0; i < store.count; i++) if (!strcmp(ssidOf(store.p[i]), id)) return;
+  snprintf(msg, sizeof(msg), cable ? "Press Square to save your cable setup." : "Press Square to save the network you are set up on now.");
 }
 
 static void doSave(int &sel) {
   static Profile cur;
   int rc = readCurrent(cur);
   if (rc) { snprintf(msg, sizeof(msg), "Could not read settings (0x%08X)", rc); return; }
-  if (!ssidOf(cur)[0]) { snprintf(msg, sizeof(msg), "No Wi-Fi network is set up right now."); return; }
+  if (wiredNow(cur)) {
+    if (!liveIp[0]) { snprintf(msg, sizeof(msg), "Plug in the cable and let the PS4 connect first, then press Square."); return; }
+    makeWired(cur);
+  } else if (!ssidOf(cur)[0]) {
+    snprintf(msg, sizeof(msg), "No connection is set up right now (type %d, address %s).", liveDevice, liveIp[0] ? "yes" : "none");
+    return;
+  }
   uint32_t i = 0;
   while (i < store.count && strcmp(ssidOf(store.p[i]), ssidOf(cur))) i++;
   if (i >= MAXP) { snprintf(msg, sizeof(msg), "List full. Delete one first."); return; }
@@ -224,6 +249,38 @@ static void setKey(Profile &p, int32_t id, int i, const char *str) {
       snprintf(p.v[k].s, sizeof(p.v[k].s), "%s", str);
     }
 }
+// ---- the cable -------------------------------------------------------------
+// A cable entry keeps only what a cable uses (connection type, IP, DNS and proxy). Its Wi-Fi
+// name is left unset, so switching to it never touches the Wi-Fi settings.
+static bool isWired(const Profile &p) { return !strcmp(ssidOf(p), WIRED_ID); }
+static bool wiredKey(int32_t id) { int g = id >> 16; return g == 0x1419 || g == 0x1414 || g == 0x1428; }
+static void makeWired(Profile &p) {
+  for (int k = 0; k < NKEYS; k++) if (!wiredKey(KEYS[k].id)) memset(&p.v[k], 0, sizeof(p.v[k]));
+  snprintf(p.v[0].s, sizeof(p.v[0].s), "%s", WIRED_ID);
+}
+// Is the PS4 set up on the cable? While online, the connection itself says so. Otherwise
+// compare the connection type with the saved entries.
+static bool wiredNow(const Profile &cur) {
+  if (liveIp[0]) return liveWired;
+  int dk = keyIndex(0x14190100);
+  if (!cur.v[dk].present) return false;
+  bool anyWifi = false;
+  for (uint32_t i = 0; i < store.count; i++) {
+    const Profile &q = store.p[i];
+    if (!q.v[dk].present) continue;
+    if (q.v[dk].i == cur.v[dk].i) return isWired(q);
+    if (!isWired(q)) anyWifi = true;
+  }
+  return anyWifi;  // unlike every saved Wi-Fi network
+}
+static bool connectedTo(const char *id) {
+  return liveIp[0] && (!strcmp(id, WIRED_ID) ? liveWired : !strcmp(liveSsid, id));
+}
+static bool saveUndo(const Profile &cur) {
+  snprintf(undoTarget, sizeof(undoTarget), "%s", wiredNow(cur) ? WIRED_ID : ssidOf(cur));
+  return saveFile(UNDO, &cur, sizeof(cur));
+}
+
 // four numbers 0-255 with dots between them
 static bool validIp(const char *t) {
   int n[4], end = 0;
@@ -231,13 +288,13 @@ static bool validIp(const char *t) {
   if (sscanf(t, "%3d.%3d.%3d.%3d%n", &n[0], &n[1], &n[2], &n[3], &end) != 4 || t[end]) return false;
   return n[0] < 256 && n[1] < 256 && n[2] < 256 && n[3] < 256;
 }
-static void useDns(Profile &p) {
+static void useDns(Profile &p, bool cable) {
   if (!dns || (dns == CUSTOMDNS && !custom.p[0])) return;
   const Dns &d = DNS[dns];
-  // both the general and the Wi-Fi copies of dns_flag / primary / secondary
-  setKey(p, 0x14140400, d.manual, ""); setKey(p, 0x141E6008, d.manual, "");
-  setKey(p, 0x14140500, 0, d.a);       setKey(p, 0x141E6009, 0, d.a);
-  setKey(p, 0x14140600, 0, d.b);       setKey(p, 0x141E600A, 0, d.b);
+  // the general copies of dns_flag / primary / secondary, and the Wi-Fi copies unless this is the cable
+  setKey(p, 0x14140400, d.manual, ""); setKey(p, 0x14140500, 0, d.a); setKey(p, 0x14140600, 0, d.b);
+  if (cable) return;
+  setKey(p, 0x141E6008, d.manual, ""); setKey(p, 0x141E6009, 0, d.a); setKey(p, 0x141E600A, 0, d.b);
 }
 
 static Profile pending;          // new network, listed only once it connects
@@ -286,13 +343,13 @@ static void apply(const Profile &p) {
 
 static void doSwitch(int sel) {
   static Profile cur;
-  if (readCurrent(cur) || !saveFile(UNDO, &cur, sizeof(cur))) {
+  if (readCurrent(cur) || !saveUndo(cur)) {
     snprintf(msg, sizeof(msg), "Could not back up your settings. Nothing changed.");
     return;
   }
   static Profile next;
   next = store.p[sel];
-  useDns(next);
+  useDns(next, isWired(next));
   apply(next);
 }
 
@@ -304,7 +361,7 @@ static bool connectNew(const char *ssid, const char *pass) {
   size_t n = strlen(pass);
   if (n < 8 || n > 63) { tone = 2; snprintf(msg, sizeof(msg), "A Wi-Fi password is 8 to 63 characters."); return false; }
   // on a retry the PS4 is still set to the failed network: don't let it replace the backup
-  if (readCurrent(cur) || (strcmp(cur.v[0].s, failedSsid) && !saveFile(UNDO, &cur, sizeof(cur)))) {
+  if (readCurrent(cur) || (strcmp(cur.v[0].s, failedSsid) && !saveUndo(cur))) {
     tone = 2; snprintf(msg, sizeof(msg), "Could not back up your settings. Nothing changed."); return false;
   }
   const int key = keyIndex(0x141E0400);
@@ -316,7 +373,7 @@ static bool connectNew(const char *ssid, const char *pass) {
   setKey(next, 0x141E0100, 0, ssid);
   setKey(next, 0x141E0400, 0, pass);
   setKey(next, 0x141E0300, 0, "");
-  useDns(next);
+  useDns(next, false);
   int err, fails = writeProfile(next, err);
   if (fails) { tone = 2; snprintf(msg, sizeof(msg), "%d settings failed (0x%08X). Switch to a saved network.", fails, err); return false; }
   startRestart(ssid);
@@ -341,19 +398,17 @@ static void doDns() {
   static Profile cur;
   if (!dns) { snprintf(msg, sizeof(msg), "Pick a DNS with LEFT / RIGHT first."); return; }
   if (dns == CUSTOMDNS && !custom.p[0]) { snprintf(msg, sizeof(msg), "Set your custom DNS under Options first."); return; }
-  if (readCurrent(cur) || !saveFile(UNDO, &cur, sizeof(cur))) {
+  if (readCurrent(cur) || !saveUndo(cur)) {
     snprintf(msg, sizeof(msg), "Could not back up your settings. Nothing changed.");
     return;
   }
-  useDns(cur);
+  bool cable = wiredNow(cur);
+  useDns(cur, cable);
   int err, fails = writeProfile(cur, err);
   if (fails) snprintf(msg, sizeof(msg), "%d settings failed (0x%08X). Switch to a saved network.", fails, err);
-  else startRestart(ssidOf(cur));
+  else startRestart(cable ? WIRED_ID : ssidOf(cur));
 }
 
-static char liveSsid[40] = "", liveIp[20] = "";
-static int liveSignal = 0;  // percent, for the network in use
-static int liveBand = 0;
 static void pollNet() {
   OrbisNetCtlInfo info;
   memset(&info, 0, sizeof(info));
@@ -368,6 +423,9 @@ static void pollNet() {
   if (sceNetCtlGetInfo(ORBIS_NET_CTL_INFO_IP_ADDRESS, &info) == 0) snprintf(liveIp, sizeof(liveIp), "%.15s", info.ip_address);
   memset(&info, 0, sizeof(info));
   if (sceNetCtlGetInfo(ORBIS_NET_CTL_INFO_SSID, &info) == 0) snprintf(liveSsid, sizeof(liveSsid), "%.32s", info.ssid);
+  memset(&info, 0, sizeof(info));
+  liveDevice = sceNetCtlGetInfo(ORBIS_NET_CTL_INFO_DEVICE, &info) == 0 ? (int)info.device : -1;
+  liveWired = liveIp[0] && !liveSsid[0] && !liveBand;  // online, with no Wi-Fi name and no Wi-Fi channel
 }
 
 // The system calls block, so they run on their own thread and the screen keeps going.
@@ -505,18 +563,18 @@ static void stepRestart() {
     } else {
       restore();
       netStep = 0; tone = 2;
-      snprintf(msg, sizeof(msg), "Could not restart for %s. Toggle Connect to the Internet.", target);
+      snprintf(msg, sizeof(msg), "Could not restart for %s. Toggle Connect to the Internet.", nickOf(target));
     }
   } else if (netStep == 2 && __atomic_load_n(&workerDone, __ATOMIC_ACQUIRE)) {
     restore();
     netStep = 3; netTime = 0;
     if (netRc1 || netRc2) {
       netStep = 0; tone = 2;
-      snprintf(msg, sizeof(msg), "Auto restart for %s failed (%08X / %08X). Toggle Connect to the Internet.", target, netRc1, netRc2);
+      snprintf(msg, sizeof(msg), "Auto restart for %s failed (%08X / %08X). Toggle Connect to the Internet.", nickOf(target), netRc1, netRc2);
     }
   } else if (netStep == 3 && netTime % 60 == 0) {
     pollNet();
-    if (liveIp[0] && !strcmp(liveSsid, target)) {
+    if (connectedTo(target)) {
       netStep = 0; tone = 1;
       snprintf(msg, sizeof(msg), "Connected to %s", nickOf(target));
       failedSsid[0] = 0;
@@ -528,7 +586,8 @@ static void stepRestart() {
     } else if (netTime > 1200) {
       netStep = 0; tone = 2;
       snprintf(msg, sizeof(msg), havePending ? "Could not connect to %s. Check the password."
-                                              : "Could not connect to %s. Toggle Connect to the Internet in Settings.", target);
+                                 : !strcmp(target, WIRED_ID) ? "Could not connect to %s. Check that the cable is plugged in."
+                                                             : "Could not connect to %s. Toggle Connect to the Internet in Settings.", nickOf(target));
       if (havePending) snprintf(failedSsid, sizeof(failedSsid), "%s", target);
       if (wasOnline) {
         revert = 1;
@@ -550,9 +609,10 @@ static void stepRevert(int &scr) {
       restore();
     }
     if (ok) {
-      startRestart(ssidOf(old));
+      const char *back = undoTarget[0] ? undoTarget : ssidOf(old);
+      startRestart(back);
       snprintf(msg, sizeof(msg), "Could not connect to %s. Reconnecting to %s...", nickOf(lostName),
-               ssidOf(old)[0] ? nickOf(ssidOf(old)) : "your previous connection");
+               back[0] ? nickOf(back) : "your previous connection");
       revert = 2;
     } else {
       revert = 0;
@@ -578,6 +638,7 @@ static void stepRevert(int &scr) {
 // If the PS4 is set up on this network, make the PS4 forget it too. The undo backup
 // is removed when it holds the same network. Needs elevated access.
 static bool forgetOnPs4(const char *ssid) {
+  if (!strcmp(ssid, WIRED_ID)) return true;  // nothing on the PS4 to forget: it just leaves this list
   static Profile cur, gone, old;
   if (readCurrent(cur)) return false;
   if (!strcmp(ssidOf(cur), ssid)) {
@@ -639,17 +700,22 @@ static void render(int sel) {
   u.count = store.count; u.sel = sel; u.connected = -1;
   for (uint32_t i = 0; i < store.count; i++) {
     u.names[i] = nickOf(ssidOf(store.p[i]));
+    u.wired[i] = isWired(store.p[i]);
     u.fav[i] = isFav(ssidOf(store.p[i]));
-    if (liveIp[0] && !strcmp(liveSsid, ssidOf(store.p[i]))) u.connected = i;
+    if (connectedTo(ssidOf(store.p[i]))) u.connected = i;
   }
   u.ssid = liveSsid; u.ip = liveIp;
+  u.online = liveIp[0] != 0; u.onCable = liveWired;
   u.scanned = scanned;
   for (uint32_t i = 0; i < store.count; i++) {
+    if (u.wired[i]) continue;
     bool live = (int)i == u.connected;
     u.signal[i] = live ? liveSignal : strength(ssidOf(store.p[i]));
     u.bands[i] = live && liveBand ? liveBand : bandsOf(ssidOf(store.p[i]));
   }
-  u.password = u.dns1 = u.dns2 = "";
+  u.rowLabel[0] = "PASSWORD"; u.rowLabel[1] = "PRIMARY DNS (SAVED)"; u.rowLabel[2] = "SECONDARY DNS (SAVED)";
+  u.rowValue[0] = u.rowValue[1] = u.rowValue[2] = "";
+  bool cableSel = false;
   if (store.count) {
     int pass = 0, flag = 0, d1 = 0, d2 = 0;
     for (int k = 0; k < NKEYS; k++) {
@@ -659,17 +725,23 @@ static void render(int sel) {
       if (KEYS[k].id == 0x14140600) d2 = k;
     }
     const Profile &p = store.p[sel];
-    if (strcmp(nickOf(ssidOf(p)), ssidOf(p))) u.realName = ssidOf(p);
-    u.password = p.v[pass].s[0] ? "Saved (hidden)" : "None saved";
+    cableSel = isWired(p);
+    if (!cableSel && strcmp(nickOf(ssidOf(p)), ssidOf(p))) u.realName = ssidOf(p);
+    if (cableSel) { u.rowLabel[0] = "CONNECTION"; u.rowValue[0] = "Cable (LAN)"; }
+    else u.rowValue[0] = p.v[pass].s[0] ? "Saved (hidden)" : "None saved";
     bool manual = p.v[flag].i == 1;
-    u.dns1 = manual ? p.v[d1].s : "Automatic";
-    u.dns2 = manual ? p.v[d2].s : "Automatic";
-    if (sel == u.connected && liveDns1[0]) { u.dns1 = liveDns1; u.dns2 = liveDns2; u.inUse = 1; }
+    u.rowValue[1] = manual ? p.v[d1].s : "Automatic";
+    u.rowValue[2] = manual ? p.v[d2].s : "Automatic";
+    if (sel == u.connected && liveDns1[0]) {
+      u.rowValue[1] = liveDns1; u.rowValue[2] = liveDns2;
+      u.rowLabel[1] = "PRIMARY DNS (IN USE)"; u.rowLabel[2] = "SECONDARY DNS (IN USE)";
+    }
   }
   u.update = updNote;
   u.updateReady = updAvailable;
   u.dnsChoice = DNS[dns].name; u.dnsMode = dnsMode; u.msg = msg; u.tone = tone;
   u.menu = menuOpen; u.menuSel = menuSel; u.menuConfirm = menuConfirm;
+  u.forgetText = menuConfirm ? (cableSel ? "Press again to remove" : "Press again to forget") : (cableSel ? "Remove Wired" : "Forget Wi-Fi");
   drawUi(u);
 }
 
@@ -706,7 +778,7 @@ static void renderScreen(int sel) {
   else if (screen == 2) drawKeyboard(joinSsid, pass, kbRow, kbCol, kbPage, kbShift, kbShow, tone == 2 ? msg : "");
   else if (screen == 5) drawDnsEntry(dnsText[0], dnsText[1], dnsField, dnsKey, tone == 2 ? msg : "");
   else if (screen == 3) drawConnecting(revert == 2 ? "Reconnecting to" : "Connecting to", nickOf(revert == 2 ? target : joinSsid));
-  else if (screen == 4) drawKeyboard(editSsid, editName, kbRow, kbCol, kbPage, kbShift, true, "", true);
+  else if (screen == 4) drawKeyboard(shownName(editSsid), editName, kbRow, kbCol, kbPage, kbShift, true, "", true);
   else render(sel);
 }
 
@@ -847,9 +919,9 @@ int main() {
   setvbuf(stdout, NULL, _IONBF, 0);
   Scene2D *scene = new Scene2D(1920, 1080, 4);
   if (!scene->Init(0xC000000, 2)) for (;;);
-  const char *font = "/app0/assets/fonts/Gontserrat-Regular.ttf";
   // load fonts before leaving the sandbox: /app0 is not visible afterwards
-  if (!scene->InitFont(&uiFace, font, 36)) for (;;);
+  if (!scene->InitFont(&uiFace, "/app0/assets/fonts/FiraSans-Light.ttf", 36)) for (;;);
+  if (!scene->InitFont(&uiFaceB, "/app0/assets/fonts/FiraSans-Regular.ttf", 36)) uiFaceB = NULL;  // the light one is used for everything then
 
   OrbisUserServiceInitializeParams up; memset(&up, 0, sizeof(up));
   up.priority = ORBIS_KERNEL_PRIO_FIFO_LOWEST;
@@ -930,6 +1002,7 @@ int main() {
     if (!screen && ready && (hit & ORBIS_PAD_BUTTON_L2)) { openDnsEntry(); dirty = true; hit = 0; }
     if (!screen && ready && (hit & ORBIS_PAD_BUTTON_R2) && store.count) {
       if (netStep) { tone = 2; snprintf(msg, sizeof(msg), "Still switching networks. Try again in a moment."); }
+      else if (isWired(store.p[sel])) { tone = 2; snprintf(msg, sizeof(msg), "Favorites are for Wi-Fi networks."); }
       else if (elevate()) {
         char name[33];
         snprintf(name, sizeof(name), "%s", ssidOf(store.p[sel]));
@@ -974,7 +1047,8 @@ int main() {
       if ((hit & ORBIS_PAD_BUTTON_TRIANGLE) && store.count) {
         if (!confirmDelete) {
           confirmDelete = true;
-          snprintf(msg, sizeof(msg), "Select Forget Wi-Fi again to remove %s", nickOf(ssidOf(store.p[sel])));
+          snprintf(msg, sizeof(msg), isWired(store.p[sel]) ? "Select Remove Wired again to remove %s" : "Select Forget Wi-Fi again to remove %s",
+                   nickOf(ssidOf(store.p[sel])));
         } else {
           char name[33], shown[33];
           snprintf(name, sizeof(name), "%s", ssidOf(store.p[sel]));
