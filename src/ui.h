@@ -190,12 +190,6 @@ static void jack(int cx, int cy, uint32_t c) {
   for (int i = 0; i < 8; i++) line(cx + px[i], cy + py[i], cx + px[(i + 1) % 8], cy + py[(i + 1) % 8], t, c);
   for (int i = 0; i < 4; i++) line(cx - 9 + i * 6, cy - 12, cx - 9 + i * 6, cy - 4, 2.6f, c);
 }
-// the Wi-Fi symbol: a dot and three arcs
-static void wifiIcon(int cx, int cy, uint32_t c) {
-  disc(cx, cy + 15, 3.6f, c);
-  for (int i = 1; i <= 3; i++) arc(cx, cy + 15, 7.5f + i * 9.0f, 232, 308, 3.2f, c);
-}
-
 // five pointed star: filled when a favorite, a thin outline when not
 static void star(int cx, int cy, bool filled) {
   float px[10], py[10];
@@ -220,12 +214,10 @@ static void star(int cx, int cy, bool filled) {
     }
 }
 
-// Title block shared by every screen: a ringed icon, the title, and a line of small print.
+// Title block shared by every screen: the title and a line of small print.
 static void header(const char *title, const char *sub, uint32_t subColor = DIM) {
-  ring(100, 84, 76, 76, 38, 2.4f, WHITE, 210);
-  wifiIcon(138, 106, WHITE);
-  text(title, 204, 136, 54, WHITE, 1400, true);
-  if (sub && sub[0]) text(sub, 206, 182, 28, subColor, 1600);
+  text(title, 100, 136, 58, WHITE, 1400, true);
+  if (sub && sub[0]) text(sub, 102, 182, 28, subColor, 1600);
   hline(100, 206, 1720, LINE, 90);
 }
 
@@ -483,6 +475,6 @@ static void drawConnecting(const char *title, const char *ssid) {
 
 // where the loading dots go on the "add network" screen: right after the word "Scanning"
 static void drawScanDots(int frame, int count) {
-  if (count) drawSpinner(frame, 206 + textWidth("Scanning", 28) + 14, 152);
+  if (count) drawSpinner(frame, 102 + textWidth("Scanning", 28) + 14, 152);
   else drawSpinner(frame, scanTextX() + textWidth("Scanning", 44) + 20, 463);
 }
