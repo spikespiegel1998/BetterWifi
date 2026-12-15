@@ -260,7 +260,7 @@ struct UiState {
 static void drawUi(const UiState &u) {
   char buf[200];
   background();
-  header("Networks", u.update && u.update[0] ? u.update : "Your saved Wi-Fi networks and cable setup", u.update && u.update[0] ? WARN : DIM);
+  header("Networks", u.update && u.update[0] ? u.update : "Connect to Wi-Fi, view available networks, and manage settings for joining networks and nearby hotspots.", u.update && u.update[0] ? WARN : DIM);
 
   // what the PS4 is connected to now, top right
   if (u.online) snprintf(buf, sizeof(buf), "%.32s    %s", u.onCable ? "Wired" : u.ssid, u.ip);
