@@ -24,12 +24,10 @@ static const uint32_t SOLID = 0x0B1634;  // dark bars that sit on top of the pic
 // While `direct` is set, drawing goes straight onto the finished picture (used for the small things that
 // move every frame, like the loading dots) instead of the layer.
 static bool direct = false;
-static int clipY0 = 0, clipY1 = H;  // drawing outside these rows is ignored (a scrolling list is cut at its edges)
-static int layerFade = 256;         // 256 = fully visible; lower while a screen fades in
 struct Direct { Direct() { direct = true; } ~Direct() { direct = false; } };
 
 static inline void blend(int x, int y, uint32_t c, int a) {
-  if (x < 0 || y < clipY0 || x >= W || y >= clipY1 || a <= 0) return;
+  if (x < 0 || y < 0 || x >= W || y >= H || a <= 0) return;
   if (direct) {
     uint32_t &d = canvas[y * W + x];
     if (a >= 255) { d = 0x80000000u | c; return; }
@@ -100,11 +98,6 @@ static void composeFrame() {
     for (int x = 0; x < W; x++) {
       uint32_t p = l[x], la = p >> 24;
       if (!la) { o[x] = bgr[x]; continue; }
-      if (layerFade < 256) {  // a screen fading in: everything on the layer is scaled down
-        p = (((p & 0xFF00FFu) * layerFade >> 8) & 0xFF00FFu) | (((p & 0x00FF00u) * layerFade >> 8) & 0x00FF00u) | ((la * layerFade >> 8) << 24);
-        la = p >> 24;
-        if (!la) { o[x] = bgr[x]; continue; }
-      }
       if (la == 255) { o[x] = 0x80000000u | (p & 0xFFFFFFu); continue; }
       uint32_t bg = bgr[x] & 0xFFFFFFu;
       uint32_t inv = ((255 - la) * 257) >> 8;
@@ -118,7 +111,7 @@ static void background() { memset(layer, 0, sizeof(layer)); }
 
 // a horizontal run of one colour (clipped)
 static void span(int x, int y, int w, uint32_t c, int a) {
-  if (y < clipY0 || y >= clipY1 || a <= 0) return;
+  if (y < 0 || y >= H || a <= 0) return;
   if (x < 0) { w += x; x = 0; }
   if (x + w > W) w = W - x;
   if (w <= 0) return;
@@ -383,7 +376,6 @@ struct UiState {
   const char *realName;                // the network's own name, if the selected one was renamed
   int tone;                            // 0 info, 1 good, 2 problem, 3 working
   int menu, menuSel, menuConfirm;      // the Options panel
-  float selPos;                        // where the highlight is now while it slides to the selected row
   const char *forgetText;              // third item of the Options panel
   const char *update;                  // notice about a newer release, or ""
   int updateReady;                     // a newer release can be downloaded; 2 = and it has notes to read
@@ -408,12 +400,10 @@ static void drawUi(const UiState &u) {
     text("the connection this PS4 is using now.", 160, 585, 28, DIM, 900);
   }
   // the list scrolls and the highlight slides, so rows are placed by a fractional position
-  float pos = u.selPos < 0 ? 0 : u.selPos;
-  float top = pos > 5 ? pos - 5 : 0;
-  clipY0 = 224; clipY1 = 812;
-  if (u.count) select_(100, 236 + (int)((pos - top) * 94 + 0.5f), 1000, 84, 20);
-  for (int i = (int)top; i < u.count && i <= (int)top + 6; i++) {
-    int y = 236 + (int)((i - top) * 94 + 0.5f);
+  int first = u.sel > 5 ? u.sel - 5 : 0;
+  if (u.count) select_(100, 236 + (u.sel - first) * 94, 1000, 84, 20);
+  for (int i = first; i < u.count && i < first + 6; i++) {
+    int y = 236 + (i - first) * 94;
     bool s = i == u.sel;
     if (i + 1 < u.count && i + 1 != u.sel && i != u.sel) hline(132, y + 89, 936, LINE, 70);
     int p = u.signal[i];
@@ -429,7 +419,6 @@ static void drawUi(const UiState &u) {
     else if (away) textRight("Not in range", 1060, y + 52, 26, DIM);
     else textRight(bandName(u.bands[i]), 1060, y + 52, 26, DIM, 180);
   }
-  clipY0 = 0; clipY1 = H;
   if (u.count > 6) {
     snprintf(buf, sizeof(buf), "%d of %d", u.sel + 1, u.count);
     text(buf, 100, 842, 24, DIM);
@@ -518,17 +507,15 @@ static char kbChar(int page, int row, int col, bool shift) {
 }
 
 static int scanTextX() { return 960 - (textWidth("Scanning", 44) + 112) / 2; }
-static void drawNearby(const Nearby *n, int count, int sel, int scanning, float selPos = -1) {
+static void drawNearby(const Nearby *n, int count, int sel, int scanning) {
   background();
   header("Add a network", !scanning ? "Pick a password-protected network nearby" : count ? "Scanning" : "");
   if (!count && scanning) text("Scanning", scanTextX(), 500, 44, WHITE);
   else if (!count) text("Nothing found yet. The list refreshes on its own.", 180, 480, 36, DIM);
-  float pos = selPos < 0 ? sel : selPos;
-  float top = pos > 6 ? pos - 6 : 0;
-  clipY0 = 220; clipY1 = 908;
-  if (count) select_(100, 232 + (int)((pos - top) * 96 + 0.5f), 1720, 84, 20);
-  for (int i = (int)top; i < count && i <= (int)top + 7; i++) {
-    int y = 232 + (int)((i - top) * 96 + 0.5f);
+  int first = sel > 6 ? sel - 6 : 0;
+  if (count) select_(100, 232 + (sel - first) * 96, 1720, 84, 20);
+  for (int i = first; i < count && i < first + 7; i++) {
+    int y = 232 + (i - first) * 96;
     bool s = i == sel;
     if (i != sel && i + 1 != sel) hline(132, y + 89, 1656, LINE, 60);
     bars(136, y + 14, n[i].percent, s ? WHITE : TXT);
@@ -538,7 +525,6 @@ static void drawNearby(const Nearby *n, int count, int sel, int scanning, float 
     text(pct, 1530, y + 53, 27, DIM);
     if (n[i].saved) text("Saved", 1680, y + 53, 26, GOOD);
   }
-  clipY0 = 0; clipY1 = H;
   button(G_CROSS, 124, 1010); text("Choose", 162, 1020, 28, TXT);
   button(G_CIRCLE, 340, 1010); text("Back", 378, 1020, 28, TXT);
 }

@@ -697,7 +697,6 @@ static int menuSel = 0;
 static char dnsText[2][16];
 static int dnsField = 0, dnsKey = 0;
 
-static float selPos = 0, listPos = 0;  // where the highlights are while they slide
 static void render(int sel) {
   UiState u; memset(&u, 0, sizeof(u));
   u.count = store.count; u.sel = sel; u.connected = -1;
@@ -743,7 +742,6 @@ static void render(int sel) {
   u.update = updNote;
   u.updateReady = updAvailable ? (updNotes[0] ? 2 : 1) : 0;
   u.dnsChoice = DNS[dns].name; u.dnsMode = dnsMode; u.msg = msg; u.tone = tone;
-  u.selPos = selPos;
   u.menu = menuOpen; u.menuSel = menuSel; u.menuConfirm = menuConfirm;
   u.forgetText = menuConfirm ? (cableSel ? "Press again to remove" : "Press again to forget") : (cableSel ? "Remove Wired" : "Forget Wi-Fi");
   drawUi(u);
@@ -778,7 +776,7 @@ static bool kbShift = false, kbShow = true;
 static char editName[NICKLEN + 1] = "", editSsid[33] = "";
 
 static void renderScreen(int sel) {
-  if (screen == 1) drawNearby(nearby, nearbyCount, listSel, scanning ? 1 : 0, listPos);
+  if (screen == 1) drawNearby(nearby, nearbyCount, listSel, scanning ? 1 : 0);
   else if (screen == 2) drawKeyboard(joinSsid, pass, kbRow, kbCol, kbPage, kbShift, kbShow, tone == 2 ? msg : "");
   else if (screen == 5) drawDnsEntry(dnsText[0], dnsText[1], dnsField, dnsKey, tone == 2 ? msg : "");
   else if (screen == 3) drawConnecting(revert == 2 ? "Reconnecting to" : "Connecting to", nickOf(revert == 2 ? target : joinSsid));
@@ -1006,8 +1004,7 @@ int main() {
   uint32_t prev = 0;
   bool confirmDelete = false;
   bool compose = true;
-  int stale = 2, shownScreen = -1, fadeStep = 0;
-#define FADE_STEPS 8
+  int stale = 2;
   for (;;) {
     OrbisPadData d; memset(&d, 0, sizeof(d));
     scePadReadState(pad, &d);
@@ -1142,19 +1139,6 @@ int main() {
     // messages fade away on the home screen ("GoldHEN not detected" stays)
     int fade = ready && !screen ? stepMessage(netStep || revert || updJob != UPD_IDLE) : 0;
     if (fade == 2) dirty = true;
-    // the highlight slides to the selected row; a new screen fades in
-    {
-      float want = screen == 1 ? (float)listSel : (float)sel, &pos = screen == 1 ? listPos : selPos;
-      if (screen == 0 || screen == 1) {
-        if (fabsf(want - pos) > 0.003f) { pos += (want - pos) * 0.34f; if (fabsf(want - pos) < 0.02f) pos = want; dirty = true; }
-      } else { selPos = (float)sel; listPos = (float)listSel; }
-      if (screen != shownScreen) { shownScreen = screen; fadeStep = 0; }
-      if (fadeStep < FADE_STEPS) {
-        fadeStep++;
-        layerFade = fadeStep >= FADE_STEPS ? 256 : 60 + (256 - 60) * fadeStep / FADE_STEPS;
-        dirty = true;
-      }
-    }
     if (dirty) { renderScreen(sel); dirty = false; compose = true; }
     else if (fade == 1) { fadeBar(); compose = true; }
     // The picture is put together only when something on the screen changed.
