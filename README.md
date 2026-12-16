@@ -58,6 +58,10 @@ On the keyboard: L3 capitals, R3 symbols, L2 show/hide, Options connect.
 - No open, hidden, WEP or username-based (enterprise) networks from the app. Set those up in PS4 Settings, then press Square.
 - One crash (CE-34878-0) happened during scan testing and its cause was never found. If the app crashes while scanning, please report it.
 
+## Report a bug
+
+Something broken, or an idea? Fill in the [BetterWifi report form](https://docs.google.com/forms/d/e/1FAIpQLSexTwfYMZK7fkOGeIKo--qV6M7yZkGjUGY9vdnPcn91Da57Og/viewform). You don't need an account. Please include your PS4 firmware version and what you were doing.
+
 ## Build
 Install the [OpenOrbis PS4 Toolchain](https://github.com/OpenOrbis/OpenOrbis-PS4-Toolchain), set `OO_PS4_TOOLCHAIN`, then run `make`.
 
