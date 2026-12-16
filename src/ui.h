@@ -11,7 +11,8 @@
 
 #define W 1920
 #define H 1080
-static uint32_t canvas[W * H];
+static uint32_t canvas[W * H];  // what goes to the screen: the moving background with the layer on top
+static uint32_t layer[W * H];   // everything the app draws: premultiplied ARGB, see through where nothing is drawn
 static FT_Face uiFace;       // light, for most text
 static FT_Face uiFaceB;      // regular, for the selected row and titles (falls back to the light one)
 
@@ -19,39 +20,91 @@ static const uint32_t WHITE = 0xFFFFFF, TXT = 0xEEF3FF, DIM = 0xA6B6DA, LINE = 0
 static const uint32_t GOOD = 0x5CE0A8, WARN = 0xFFC857, BAD = 0xFF7B7B;
 static const uint32_t SOLID = 0x0B1634;  // dark bars that sit on top of the picture
 
+// While `direct` is set, drawing goes straight onto the finished picture (used for the small things that
+// move every frame, like the loading dots) instead of the layer.
+static bool direct = false;
+struct Direct { Direct() { direct = true; } ~Direct() { direct = false; } };
+
 static inline void blend(int x, int y, uint32_t c, int a) {
   if (x < 0 || y < 0 || x >= W || y >= H || a <= 0) return;
-  uint32_t &d = canvas[y * W + x];
-  if (a >= 255) { d = 0x80000000u | c; return; }
-  uint32_t r = (((c >> 16) & 255) * a + ((d >> 16) & 255) * (255 - a)) / 255;
-  uint32_t g = (((c >> 8) & 255) * a + ((d >> 8) & 255) * (255 - a)) / 255;
-  uint32_t b = ((c & 255) * a + (d & 255) * (255 - a)) / 255;
-  d = 0x80000000u | (r << 16) | (g << 8) | b;
+  if (direct) {
+    uint32_t &d = canvas[y * W + x];
+    if (a >= 255) { d = 0x80000000u | c; return; }
+    uint32_t r = (((c >> 16) & 255) * a + ((d >> 16) & 255) * (255 - a)) / 255;
+    uint32_t g = (((c >> 8) & 255) * a + ((d >> 8) & 255) * (255 - a)) / 255;
+    uint32_t b = ((c & 255) * a + (d & 255) * (255 - a)) / 255;
+    d = 0x80000000u | (r << 16) | (g << 8) | b;
+    return;
+  }
+  uint32_t &d = layer[y * W + x];
+  if (a >= 255) { d = 0xFF000000u | c; return; }
+  uint32_t ia = 255 - a;
+  uint32_t oa = a + (d >> 24) * ia / 255;
+  uint32_t r = ((c >> 16) & 255) * a / 255 + ((d >> 16) & 255) * ia / 255;
+  uint32_t g = ((c >> 8) & 255) * a / 255 + ((d >> 8) & 255) * ia / 255;
+  uint32_t b = (c & 255) * a / 255 + (d & 255) * ia / 255;
+  d = (oa << 24) | (r << 16) | (g << 8) | b;
 }
 
-// The background is drawn once and copied afterwards.
-static uint32_t bgCache[W * H];
-static bool bgReady = false;
-static void background() {
-  if (!bgReady) {
-    for (int y = 0; y < H; y++) {
-      float fy = y / (float)H;
-      for (int x = 0; x < W; x++) {
-        float fx = x / (float)W;
-        float t = 0.78f * fy + 0.22f * fx;               // darker toward the bottom right
-        float r = 26 + (7 - 26) * t, g = 58 + (15 - 58) * t, b = 124 + (38 - 124) * t;
-        float dx = (x - 1500) / 1100.0f, dy = (y - 140) / 800.0f;
-        float glow = 1 - sqrtf(dx * dx + dy * dy);       // soft light from the top right
-        if (glow > 0) { glow *= glow * 0.42f; r += 60 * glow; g += 112 * glow; b += 190 * glow; }
-        float wave = 0.028f * sinf(fx * 8.0f + fy * 3.2f + sinf(fy * 5.0f) * 1.4f);  // faint silky bands
-        r += r * wave; g += g * wave; b += b * wave;
-        bgCache[y * W + x] = 0x80000000u | ((int)(r > 255 ? 255 : r) << 16) | ((int)(g > 255 ? 255 : g) << 8) | (int)(b > 255 ? 255 : b);
+// ---- the background -------------------------------------------------------------------------
+// Colour of the background at a point and a moment (t in seconds): the dark blue slope, a soft light in the
+// top right corner that drifts a little, and a few slow silky bands of light. Smooth enough that it is only
+// worked out every 16 pixels and filled in between.
+static uint32_t bgField(float x, float y, float t) {
+  float fx = x / W, fy = y / H;
+  float tt = 0.78f * fy + 0.22f * fx;                 // darker toward the bottom right
+  float r = 26 + (7 - 26) * tt, g = 58 + (15 - 58) * tt, b = 124 + (38 - 124) * tt;
+  float cx = 1500 + 110 * sinf(t * 0.11f), cy = 140 + 60 * sinf(t * 0.083f + 1.0f);
+  float dx = (x - cx) / 1100.0f, dy = (y - cy) / 800.0f;
+  float glow = 1 - sqrtf(dx * dx + dy * dy);          // soft light from the top right
+  if (glow > 0) { glow *= glow * (0.42f + 0.05f * sinf(t * 0.19f)); r += 60 * glow; g += 112 * glow; b += 190 * glow; }
+  float s1 = sinf(fx * 5.2f + fy * 2.3f + 1.3f * sinf(fy * 3.6f + t * 0.21f) - t * 0.29f);
+  float s2 = sinf(fx * 8.1f - fy * 3.3f + 1.1f * sinf(fx * 3.1f + t * 0.16f) + t * 0.23f);
+  float band = 0.5f + 0.5f * s1, ridge = 1 - fabsf(s1); ridge *= ridge; ridge *= ridge;   // broad sheen and a narrow bright edge
+  float lift = (0.030f + 0.030f * (0.5f + 0.5f * s2)) * band + 0.085f * ridge * (0.55f + 0.45f * s2);
+  lift *= 0.55f + 0.45f * (1 - fy);                   // stronger toward the top
+  r += 70 * lift * 2.0f; g += 118 * lift * 2.0f; b += 190 * lift * 2.0f;
+  int ri = (int)(r < 0 ? 0 : r > 255 ? 255 : r), gi = (int)(g < 0 ? 0 : g > 255 ? 255 : g), bi = (int)(b < 0 ? 0 : b > 255 ? 255 : b);
+  return (ri << 16) | (gi << 8) | bi;
+}
+
+#define CELL 16
+#define GW (W / CELL + 1)
+#define GH (H / CELL + 2)
+static uint32_t bgRows[GH][W];  // the background on every 16th row, already filled in sideways
+static inline uint32_t lerpPix(uint32_t a, uint32_t b, uint32_t w) {  // w: 0..256, two channels at a time
+  uint32_t rb = (((a & 0xFF00FFu) * (256 - w) + (b & 0xFF00FFu) * w) >> 8) & 0xFF00FFu;
+  uint32_t g = (((a & 0x00FF00u) * (256 - w) + (b & 0x00FF00u) * w) >> 8) & 0x00FF00u;
+  return rb | g;
+}
+// work out the background for moment t
+static void tickBackground(float t) {
+  uint32_t col[GW];
+  for (int gy = 0; gy < GH; gy++) {
+    for (int gx = 0; gx < GW; gx++) col[gx] = bgField((float)(gx * CELL), (float)(gy * CELL), t);
+    for (int x = 0; x < W; x++) bgRows[gy][x] = lerpPix(col[x / CELL], col[x / CELL + 1], (x % CELL) * 16);
+  }
+}
+// background first, then whatever the app drew on the layer
+static void composeFrame() {
+  for (int y = 0; y < H; y++) {
+    const uint32_t *ra = bgRows[y / CELL], *rb = bgRows[y / CELL + 1], *l = layer + y * W;
+    uint32_t *o = canvas + y * W, w = (y % CELL) * 16;
+    for (int x = 0; x < W; x++) {
+      uint32_t bg = w ? lerpPix(ra[x], rb[x], w) : ra[x];
+      uint32_t p = l[x], la = p >> 24;
+      if (!la) o[x] = 0x80000000u | bg;
+      else if (la == 255) o[x] = 0x80000000u | (p & 0xFFFFFFu);
+      else {
+        uint32_t inv = ((255 - la) * 257) >> 8;
+        uint32_t rbp = (((bg & 0xFF00FFu) * inv) >> 8) & 0xFF00FFu, gp = (((bg & 0x00FF00u) * inv) >> 8) & 0x00FF00u;
+        o[x] = 0x80000000u | ((p & 0xFFFFFFu) + (rbp | gp));
       }
     }
-    bgReady = true;
   }
-  memcpy(canvas, bgCache, sizeof(canvas));
 }
+// start a fresh drawing: nothing on the layer yet
+static void background() { memset(layer, 0, sizeof(layer)); }
 
 // anti-aliased rounded rectangle
 static void rrect(int x, int y, int w, int h, int rad, uint32_t c, int a = 255) {
@@ -228,10 +281,10 @@ static uint32_t barUnder[W * BAR_H], barOver[W * BAR_H];
 static int barAlpha = 255;  // 255 = fully visible
 static void fadeBar() {
   for (int i = 0; i < W * BAR_H; i++) {
-    uint32_t a = barUnder[i], b = barOver[i], out = 0x80000000u;
-    for (int s = 0; s <= 16; s += 8)
+    uint32_t a = barUnder[i], b = barOver[i], out = 0;
+    for (int s = 0; s <= 24; s += 8)
       out |= ((((a >> s) & 255) * (255 - barAlpha) + ((b >> s) & 255) * barAlpha) / 255) << s;
-    canvas[BAR_Y * W + i] = out;
+    layer[BAR_Y * W + i] = out;
   }
 }
 
@@ -251,6 +304,7 @@ struct UiState {
   const char *realName;                // the network's own name, if the selected one was renamed
   int tone;                            // 0 info, 1 good, 2 problem, 3 working
   int menu, menuSel, menuConfirm;      // the Options panel
+  int anim;                            // the background moves
   const char *forgetText;              // third item of the Options panel
   const char *update;                  // notice about a newer release, or ""
   int updateReady;                     // a newer release can be downloaded; 2 = and it has notes to read
@@ -300,15 +354,15 @@ static void drawUi(const UiState &u) {
 
   // right side: either the Options panel, or the details of the selected entry
   if (u.menu) {
-    const char *item[3] = {"Rename", "Custom DNS", u.forgetText};
+    const char *item[4] = {"Rename", "Custom DNS", u.anim ? "Moving background: On" : "Moving background: Off", u.forgetText};
     rrect(1150, 236, 670, 590, 22, 0x050B1E, 120);
     text(u.count ? u.names[u.sel] : "Options", 1190, 300, 38, WHITE, 590, true);
     hline(1190, 330, 590, LINE, 100);
-    for (int i = 0; i < 3; i++) {
+    for (int i = 0; i < 4; i++) {
       int y = 356 + i * 100;
-      bool s = i == u.menuSel, off = !u.count && (i == 0 || i == 2);
+      bool s = i == u.menuSel, off = !u.count && (i == 0 || i == 3);
       if (s) select_(1172, y, 626, 84, 20);
-      text(item[i], 1210, y + 54, 34, off ? DIM : i == 2 && !s ? BAD : WHITE, 560, s);
+      text(item[i], 1210, y + 54, 34, off ? DIM : i == 3 && !s ? BAD : WHITE, 560, s);
     }
     button(G_CROSS, 124, 1010); text("Select", 162, 1020, 28, TXT);
     button(G_CIRCLE, 340, 1010); text("Close", 378, 1020, 28, TXT);
@@ -335,12 +389,12 @@ static void drawUi(const UiState &u) {
 
   uint32_t tone = u.tone == 1 ? GOOD : u.tone == 2 ? BAD : u.tone == 3 ? WARN : 0x7EA8FF;
   if (u.msg[0]) {
-    memcpy(barUnder, canvas + BAR_Y * W, sizeof(barUnder));
+    memcpy(barUnder, layer + BAR_Y * W, sizeof(barUnder));
     rrect(100, 884, 1720, 68, 20, SOLID);
     ring(100, 884, 1720, 68, 20, 1.6f, WHITE, 60);
     rrect(122, 900, 7, 36, 3, tone);
     text(u.msg, 152, 929, 28, WHITE, 1540);
-    memcpy(barOver, canvas + BAR_Y * W, sizeof(barOver));
+    memcpy(barOver, layer + BAR_Y * W, sizeof(barOver));
     if (barAlpha < 255) fadeBar();
   }
 

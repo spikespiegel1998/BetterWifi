@@ -240,6 +240,9 @@ static const Dns DNS[] = {
 #define CUSTOMDNS 5
 #define NDNS ((int)(sizeof(DNS)/sizeof(DNS[0])))
 #define DNSFILE DATADIR "/dns.bin"
+#define SETTINGS DATADIR "/settings.bin"
+struct Settings { uint32_t magic; int32_t anim; };
+static bool animOn = true;  // the background moves
 static int dns = 0;
 
 static void setKey(Profile &p, int32_t id, int i, const char *str) {
@@ -741,7 +744,7 @@ static void render(int sel) {
   u.update = updNote;
   u.updateReady = updAvailable ? (updNotes[0] ? 2 : 1) : 0;
   u.dnsChoice = DNS[dns].name; u.dnsMode = dnsMode; u.msg = msg; u.tone = tone;
-  u.menu = menuOpen; u.menuSel = menuSel; u.menuConfirm = menuConfirm;
+  u.menu = menuOpen; u.menuSel = menuSel; u.menuConfirm = menuConfirm; u.anim = animOn;
   u.forgetText = menuConfirm ? (cableSel ? "Press again to remove" : "Press again to forget") : (cableSel ? "Remove Wired" : "Forget Wi-Fi");
   drawUi(u);
 }
@@ -804,14 +807,20 @@ static uint32_t menuInput(uint32_t hit) {
     return (hit & PASS) | (hit & ORBIS_PAD_BUTTON_TRIANGLE ? ORBIS_PAD_BUTTON_R2 : 0);
   }
   if (hit & (ORBIS_PAD_BUTTON_CIRCLE | ORBIS_PAD_BUTTON_OPTIONS)) { menuOpen = menuConfirm = false; return 0; }
-  if (hit & ORBIS_PAD_BUTTON_UP) { menuSel = (menuSel + 2) % 3; menuConfirm = false; }
-  if (hit & ORBIS_PAD_BUTTON_DOWN) { menuSel = (menuSel + 1) % 3; menuConfirm = false; }
+  if (hit & ORBIS_PAD_BUTTON_UP) { menuSel = (menuSel + 3) % 4; menuConfirm = false; }
+  if (hit & ORBIS_PAD_BUTTON_DOWN) { menuSel = (menuSel + 1) % 4; menuConfirm = false; }
   if (!(hit & ORBIS_PAD_BUTTON_CROSS)) return 0;
-  // rename, custom DNS, forget
-  static const uint32_t ACT[3] = {ORBIS_PAD_BUTTON_L1, ORBIS_PAD_BUTTON_L2, ORBIS_PAD_BUTTON_TRIANGLE};
-  if (!store.count && (menuSel == 0 || menuSel == 2)) return 0;  // needs a saved network
+  if (menuSel == 2) {  // moving background on or off; the panel stays open
+    animOn = !animOn;
+    Settings s = {MAGIC, animOn ? 1 : 0};
+    if (elevate()) { saveFile(SETTINGS, &s, sizeof(s)); restore(); }
+    return 0;
+  }
+  // rename, custom DNS, (background), forget
+  static const uint32_t ACT[4] = {ORBIS_PAD_BUTTON_L1, ORBIS_PAD_BUTTON_L2, 0, ORBIS_PAD_BUTTON_TRIANGLE};
+  if (!store.count && (menuSel == 0 || menuSel == 3)) return 0;  // needs a saved network
   if (netStep) { tone = 2; snprintf(msg, sizeof(msg), "Still switching networks. Try again in a moment."); return 0; }
-  if (menuSel == 2 && !menuConfirm) menuConfirm = true;  // stays open for the second press
+  if (menuSel == 3 && !menuConfirm) menuConfirm = true;  // stays open for the second press
   else menuOpen = menuConfirm = false;
   return ACT[menuSel];
 }
@@ -972,6 +981,7 @@ int main() {
   if (!ready) snprintf(msg, sizeof(msg), "GoldHEN not detected. Load GoldHEN and reopen.");
   else {
     tidyData();
+    { Settings s; if (loadFile(SETTINGS, &s, sizeof(s)) && s.magic == MAGIC) animOn = s.anim != 0; }
     if (!loadFile(STORE, &store, sizeof(store)) || store.magic != MAGIC || store.count > MAXP) {
       memset(&store, 0, sizeof(store));
       store.magic = MAGIC;
@@ -1000,6 +1010,9 @@ int main() {
   bool dirty = true, dnsUnsaved = false;
   uint32_t prev = 0;
   bool confirmDelete = false;
+  bool compose = true, bgStarted = false;
+  int bgEvery = 2, timed = 0;
+  uint64_t avgUs = 0;
   for (;;) {
     OrbisPadData d; memset(&d, 0, sizeof(d));
     scePadReadState(pad, &d);
@@ -1134,11 +1147,32 @@ int main() {
     // messages fade away on the home screen ("GoldHEN not detected" stays)
     int fade = ready && !screen ? stepMessage(netStep || revert || updJob != UPD_IDLE) : 0;
     if (fade == 2) dirty = true;
-    if (dirty) { renderScreen(sel); dirty = false; }
-    else if (fade == 1) fadeBar();
-    if (screen == 3) drawSpinner(frame, 914, 602);
-    else if (screen == 1) { if (scanning) drawScanDots(frame, nearbyCount); }
-    else if ((netStep || updJob == UPD_DOWNLOADING) && screen == 0 && msg[0]) drawSpinner(frame, 1712, 896);
+    if (dirty) { renderScreen(sel); dirty = false; compose = true; }
+    else if (fade == 1) { fadeBar(); compose = true; }
+    // The background is worked out again every `bgEvery` frames while it moves. If putting the picture
+    // together turns out to be slow on this console, it moves less often, and in the end stands still.
+    if (compose || (animOn && frame % bgEvery == 0)) {
+      uint64_t t0 = sceKernelGetProcessTime();
+      if (animOn && (!bgStarted || frame % bgEvery == 0)) { tickBackground((float)(t0 / 1000000.0)); bgStarted = true; }
+      else if (!bgStarted) { tickBackground(0); bgStarted = true; }
+      composeFrame();
+      compose = false;
+      if (animOn) {
+        uint64_t took = sceKernelGetProcessTime() - t0;
+        avgUs = avgUs ? (avgUs * 7 + took) / 8 : took;
+        if (++timed >= 24) {
+          timed = 0;
+          if (avgUs > 30000 && bgEvery < 8) { bgEvery += 2; }
+          else if (avgUs > 30000) { animOn = false; { Settings s = {MAGIC, 0}; if (elevate()) { saveFile(SETTINGS, &s, sizeof(s)); restore(); } } snprintf(msg, sizeof(msg), "The moving background was too slow here, so it is off. You can turn it on in Options."); tone = 2; dirty = true; }
+        }
+      }
+    }
+    {
+      Direct overlay;  // the loading dots go straight onto the picture
+      if (screen == 3) drawSpinner(frame, 914, 602);
+      else if (screen == 1) { if (scanning) drawScanDots(frame, nearbyCount); }
+      else if ((netStep || updJob == UPD_DOWNLOADING) && screen == 0 && msg[0]) drawSpinner(frame, 1712, 896);
+    }
     memcpy(scene->Back(), canvas, sizeof(canvas));
 
     scene->SubmitFlip(frame);
