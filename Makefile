@@ -1,6 +1,6 @@
 # Package metadata.
 TITLE       := BetterWifi
-VERSION     := 1.05
+VERSION     := 1.06
 TITLE_ID    := WIFI00001
 CONTENT_ID  := IV0000-WIFI00001_00-WIFIPROFILES0000
 

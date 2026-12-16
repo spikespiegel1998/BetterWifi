@@ -1,6 +1,7 @@
 // BetterWifi: save, switch and add PS4 Wi-Fi networks (GoldHEN required)
 // SPDX-License-Identifier: GPL-3.0-only
 #include <stdio.h>
+#include <math.h>
 #include <string.h>
 #include <stdint.h>
 #include <orbis/RegMgr.h>
@@ -699,6 +700,7 @@ static int menuSel = 0;
 static char dnsText[2][16];
 static int dnsField = 0, dnsKey = 0;
 
+static float selPos = 0, listPos = 0;  // where the highlights are while they slide
 static void render(int sel) {
   UiState u; memset(&u, 0, sizeof(u));
   u.count = store.count; u.sel = sel; u.connected = -1;
@@ -744,6 +746,7 @@ static void render(int sel) {
   u.update = updNote;
   u.updateReady = updAvailable ? (updNotes[0] ? 2 : 1) : 0;
   u.dnsChoice = DNS[dns].name; u.dnsMode = dnsMode; u.msg = msg; u.tone = tone;
+  u.selPos = selPos;
   u.menu = menuOpen; u.menuSel = menuSel; u.menuConfirm = menuConfirm; u.anim = animOn;
   u.forgetText = menuConfirm ? (cableSel ? "Press again to remove" : "Press again to forget") : (cableSel ? "Remove Wired" : "Forget Wi-Fi");
   drawUi(u);
@@ -778,7 +781,7 @@ static bool kbShift = false, kbShow = true;
 static char editName[NICKLEN + 1] = "", editSsid[33] = "";
 
 static void renderScreen(int sel) {
-  if (screen == 1) drawNearby(nearby, nearbyCount, listSel, scanning ? 1 : 0);
+  if (screen == 1) drawNearby(nearby, nearbyCount, listSel, scanning ? 1 : 0, listPos);
   else if (screen == 2) drawKeyboard(joinSsid, pass, kbRow, kbCol, kbPage, kbShift, kbShow, tone == 2 ? msg : "");
   else if (screen == 5) drawDnsEntry(dnsText[0], dnsText[1], dnsField, dnsKey, tone == 2 ? msg : "");
   else if (screen == 3) drawConnecting(revert == 2 ? "Reconnecting to" : "Connecting to", nickOf(revert == 2 ? target : joinSsid));
@@ -1011,6 +1014,8 @@ int main() {
   uint32_t prev = 0;
   bool confirmDelete = false;
   bool compose = true, bgStarted = false;
+  int stale = 2, shownScreen = -1, fadeStep = 0;
+#define FADE_STEPS 8
   int bgEvery = 2, timed = 0;
   uint64_t avgUs = 0;
   for (;;) {
@@ -1147,11 +1152,26 @@ int main() {
     // messages fade away on the home screen ("GoldHEN not detected" stays)
     int fade = ready && !screen ? stepMessage(netStep || revert || updJob != UPD_IDLE) : 0;
     if (fade == 2) dirty = true;
+    // the highlight slides to the selected row; a new screen fades in
+    {
+      float want = screen == 1 ? (float)listSel : (float)sel, &pos = screen == 1 ? listPos : selPos;
+      if (screen == 0 || screen == 1) {
+        if (fabsf(want - pos) > 0.003f) { pos += (want - pos) * 0.34f; if (fabsf(want - pos) < 0.02f) pos = want; dirty = true; }
+      } else { selPos = (float)sel; listPos = (float)listSel; }
+      if (screen != shownScreen) { shownScreen = screen; fadeStep = 0; }
+      if (fadeStep < FADE_STEPS) {
+        fadeStep++;
+        layerFade = fadeStep >= FADE_STEPS ? 256 : 60 + (256 - 60) * fadeStep / FADE_STEPS;
+        dirty = true;
+      }
+    }
     if (dirty) { renderScreen(sel); dirty = false; compose = true; }
     else if (fade == 1) { fadeBar(); compose = true; }
     // The background is worked out again every `bgEvery` frames while it moves. If putting the picture
     // together turns out to be slow on this console, it moves less often, and in the end stands still.
+    bool composed = false, overlay = false;
     if (compose || (animOn && frame % bgEvery == 0)) {
+      composed = true;
       uint64_t t0 = sceKernelGetProcessTime();
       if (animOn && (!bgStarted || frame % bgEvery == 0)) { tickBackground((float)(t0 / 1000000.0)); bgStarted = true; }
       else if (!bgStarted) { tickBackground(0); bgStarted = true; }
@@ -1168,12 +1188,15 @@ int main() {
       }
     }
     {
-      Direct overlay;  // the loading dots go straight onto the picture
-      if (screen == 3) drawSpinner(frame, 914, 602);
-      else if (screen == 1) { if (scanning) drawScanDots(frame, nearbyCount); }
-      else if ((netStep || updJob == UPD_DOWNLOADING) && screen == 0 && msg[0]) drawSpinner(frame, 1712, 896);
+      Direct onPicture;  // the loading dots go straight onto the picture
+      if (screen == 3) { drawSpinner(frame, 914, 602); overlay = true; }
+      else if (screen == 1) { if (scanning) { drawScanDots(frame, nearbyCount); overlay = true; } }
+      else if ((netStep || updJob == UPD_DOWNLOADING) && screen == 0 && msg[0]) { drawSpinner(frame, 1712, 896); overlay = true; }
     }
-    memcpy(scene->Back(), canvas, sizeof(canvas));
+    // The picture goes into each of the two screen buffers once after it changes. While nothing moves,
+    // nothing is copied.
+    if (composed || overlay) stale = 2;
+    if (stale > 0) { memcpy(scene->Back(), canvas, sizeof(canvas)); stale--; }
 
     scene->SubmitFlip(frame);
     scene->FrameWait(frame);

@@ -6,6 +6,7 @@
 #include FT_FREETYPE_H
 #include <stdint.h>
 #include <string.h>
+#include <stdlib.h>
 #include <stdio.h>
 #include <math.h>
 
@@ -23,10 +24,12 @@ static const uint32_t SOLID = 0x0B1634;  // dark bars that sit on top of the pic
 // While `direct` is set, drawing goes straight onto the finished picture (used for the small things that
 // move every frame, like the loading dots) instead of the layer.
 static bool direct = false;
+static int clipY0 = 0, clipY1 = H;  // drawing outside these rows is ignored (a scrolling list is cut at its edges)
+static int layerFade = 256;         // 256 = fully visible; lower while a screen fades in
 struct Direct { Direct() { direct = true; } ~Direct() { direct = false; } };
 
 static inline void blend(int x, int y, uint32_t c, int a) {
-  if (x < 0 || y < 0 || x >= W || y >= H || a <= 0) return;
+  if (x < 0 || y < clipY0 || x >= W || y >= clipY1 || a <= 0) return;
   if (direct) {
     uint32_t &d = canvas[y * W + x];
     if (a >= 255) { d = 0x80000000u | c; return; }
@@ -91,10 +94,14 @@ static void composeFrame() {
     const uint32_t *ra = bgRows[y / CELL], *rb = bgRows[y / CELL + 1], *l = layer + y * W;
     uint32_t *o = canvas + y * W, w = (y % CELL) * 16;
     for (int x = 0; x < W; x++) {
-      uint32_t bg = w ? lerpPix(ra[x], rb[x], w) : ra[x];
       uint32_t p = l[x], la = p >> 24;
+      if (layerFade < 256 && la) {  // a screen fading in: everything on the layer is scaled down
+        p = (((p & 0xFF00FFu) * layerFade >> 8) & 0xFF00FFu) | (((p & 0x00FF00u) * layerFade >> 8) & 0x00FF00u) | ((la * layerFade >> 8) << 24);
+        la = p >> 24;
+      }
+      if (la == 255) { o[x] = 0x80000000u | (p & 0xFFFFFFu); continue; }  // covered: the background is not needed
+      uint32_t bg = w ? lerpPix(ra[x], rb[x], w) : ra[x];
       if (!la) o[x] = 0x80000000u | bg;
-      else if (la == 255) o[x] = 0x80000000u | (p & 0xFFFFFFu);
       else {
         uint32_t inv = ((255 - la) * 257) >> 8;
         uint32_t rbp = (((bg & 0xFF00FFu) * inv) >> 8) & 0xFF00FFu, gp = (((bg & 0x00FF00u) * inv) >> 8) & 0x00FF00u;
@@ -106,49 +113,91 @@ static void composeFrame() {
 // start a fresh drawing: nothing on the layer yet
 static void background() { memset(layer, 0, sizeof(layer)); }
 
-// anti-aliased rounded rectangle
+// a horizontal run of one colour (clipped)
+static void span(int x, int y, int w, uint32_t c, int a) {
+  if (y < clipY0 || y >= clipY1 || a <= 0) return;
+  if (x < 0) { w += x; x = 0; }
+  if (x + w > W) w = W - x;
+  if (w <= 0) return;
+  if (a >= 255 && !direct) { uint32_t *p = layer + y * W + x, v = 0xFF000000u | c; for (int i = 0; i < w; i++) p[i] = v; return; }
+  for (int i = 0; i < w; i++) blend(x + i, y, c, a);
+}
+// anti-aliased rounded rectangle: only the corners need per-pixel coverage, the rest is filled in runs
 static void rrect(int x, int y, int w, int h, int rad, uint32_t c, int a = 255) {
-  for (int j = 0; j < h; j++)
-    for (int i = 0; i < w; i++) {
-      float dx = i < rad ? rad - i - 0.5f : (i >= w - rad ? i - (w - rad) + 0.5f : 0);
-      float dy = j < rad ? rad - j - 0.5f : (j >= h - rad ? j - (h - rad) + 0.5f : 0);
-      float cov = 1;
-      if (dx > 0 && dy > 0) cov = rad + 0.5f - sqrtf(dx * dx + dy * dy);
+  for (int j = 0; j < h; j++) {
+    float dy = j < rad ? rad - j - 0.5f : (j >= h - rad ? j - (h - rad) + 0.5f : 0);
+    int cz = dy > 0 ? rad : 0;  // columns at each end that belong to a corner
+    if (cz * 2 > w) cz = w / 2;
+    for (int i = 0; i < cz; i++) {
+      float dx = rad - i - 0.5f;
+      float cov = rad + 0.5f - sqrtf(dx * dx + dy * dy);
       if (cov > 1) cov = 1;
-      if (cov > 0) blend(x + i, y + j, c, (int)(a * cov));
+      if (cov > 0) { int aa = (int)(a * cov); blend(x + i, y + j, c, aa); blend(x + w - 1 - i, y + j, c, aa); }
     }
+    span(x + cz, y + j, w - 2 * cz, c, a);
+  }
 }
 // distance from a point to the edge of a rounded rectangle centered on the origin (negative inside)
 static float sdRound(float px, float py, float hw, float hh, float r) {
   float qx = fabsf(px) - hw + r, qy = fabsf(py) - hh + r;
   float ox = fmaxf(qx, 0), oy = fmaxf(qy, 0);
-  return sqrtf(ox * ox + oy * oy) + fminf(fmaxf(qx, qy), 0) - r;
+  float len = (ox == 0 || oy == 0) ? ox + oy : sqrtf(ox * ox + oy * oy);  // only the corners need a square root
+  return len + fminf(fmaxf(qx, qy), 0) - r;
 }
-// thin outline of a rounded rectangle
+// thin outline of a rounded rectangle: only the pixels near the edge are looked at
 static void ring(int x, int y, int w, int h, int rad, float thick, uint32_t c, int a = 255) {
-  for (int j = -1; j <= h; j++)
-    for (int i = -1; i <= w; i++) {
-      float d = sdRound(i + 0.5f - w / 2.0f, j + 0.5f - h / 2.0f, w / 2.0f, h / 2.0f, rad);
-      float cov = thick / 2 + 0.5f - fabsf(d + thick / 2);
-      if (cov > 0) blend(x + i, y + j, c, (int)(a * (cov > 1 ? 1 : cov)));
+  const int B = (int)thick + 2;
+  auto pix = [&](int i, int j) {
+    float d = sdRound(i + 0.5f - w / 2.0f, j + 0.5f - h / 2.0f, w / 2.0f, h / 2.0f, rad);
+    float cov = thick / 2 + 0.5f - fabsf(d + thick / 2);
+    if (cov > 0) blend(x + i, y + j, c, (int)(a * (cov > 1 ? 1 : cov)));
+  };
+  for (int j = -1; j <= h; j++) {
+    bool rim = j <= B || j >= h - 1 - B;                           // along the top or bottom edge
+    int zone = (j < rad + B || j >= h - rad - B) ? rad + B : B;     // how far in from each side the edge can be
+    if (rim || 2 * zone + 2 >= w + 2) { for (int i = -1; i <= w; i++) pix(i, j); }
+    else {
+      for (int i = -1; i <= zone; i++) pix(i, j);
+      for (int i = w - 1 - zone; i <= w; i++) pix(i, j);
     }
+  }
 }
 // the selected row: a pale glass fill, a bright edge and a soft glow around it
+static float selAlpha(float d) {
+  if (d > 0) return 0.30f * expf(-d / 6.5f) * (d < 1 ? d : 1);
+  float fill = 0.17f * (d < -0.5f ? 1 : 0.5f - d);
+  float edge = 2.0f - fabsf(d + 2.0f); edge = edge < 0 ? 0 : edge > 1 ? 1 : edge;
+  return fmaxf(fill, 0.95f * edge);
+}
 static void select_(int x, int y, int w, int h, int rad) {
   const int G = 20;
-  for (int j = -G; j < h + G; j++)
-    for (int i = -G; i < w + G; i++) {
-      float d = sdRound(i + 0.5f - w / 2.0f, j + 0.5f - h / 2.0f, w / 2.0f, h / 2.0f, rad);
-      if (d > G) continue;
-      float a = 0;
-      if (d > 0) a = 0.30f * expf(-d / 6.5f) * (d < 1 ? d : 1);
-      else {
-        float fill = 0.17f * (d < -0.5f ? 1 : 0.5f - d);
-        float edge = 2.0f - fabsf(d + 2.0f); edge = edge < 0 ? 0 : edge > 1 ? 1 : edge;
-        a = fmaxf(fill, 0.95f * edge);
+  for (int j = -G; j < h + G; j++) {
+    float py = j + 0.5f - h / 2.0f;
+    int lo = -G, hi = w + G;
+    if (rad >= 5 && w > 2 * rad + 2) {  // between the rounded ends the distance only depends on the row
+      float a = selAlpha(fabsf(py) - h / 2.0f);
+      if (a > 0.004f) span(x + rad, y + j, w - 2 * rad, WHITE, (int)(255 * (a > 1 ? 1 : a)));
+      for (int i = -G; i < rad; i++) {
+        float d = sdRound(i + 0.5f - w / 2.0f, py, w / 2.0f, h / 2.0f, rad);
+        if (d > G) continue;
+        float aa = selAlpha(d);
+        if (aa > 0.004f) { int v = (int)(255 * (aa > 1 ? 1 : aa)); blend(x + i, y + j, WHITE, v); }
       }
+      for (int i = w - rad; i < w + G; i++) {
+        float d = sdRound(i + 0.5f - w / 2.0f, py, w / 2.0f, h / 2.0f, rad);
+        if (d > G) continue;
+        float aa = selAlpha(d);
+        if (aa > 0.004f) { int v = (int)(255 * (aa > 1 ? 1 : aa)); blend(x + i, y + j, WHITE, v); }
+      }
+      continue;
+    }
+    for (int i = lo; i < hi; i++) {
+      float d = sdRound(i + 0.5f - w / 2.0f, py, w / 2.0f, h / 2.0f, rad);
+      if (d > G) continue;
+      float a = selAlpha(d);
       if (a > 0.004f) blend(x + i, y + j, WHITE, (int)(255 * (a > 1 ? 1 : a)));
     }
+  }
 }
 static void hline(int x, int y, int w, uint32_t c, int a) { for (int i = 0; i < w; i++) blend(x + i, y, c, a); }
 
@@ -159,27 +208,54 @@ static int nextCp(const unsigned char *&s) {
   return c;
 }
 static FT_Face faceOf(bool bold) { return bold && uiFaceB ? uiFaceB : uiFace; }
+// Letters are drawn many times with the same size: keep each one's picture and width after the first time.
+struct Glyph1 { int key; int w, h, left, top, adv; unsigned char *bits; };
+#define GCACHE 2048
+static Glyph1 gcache[GCACHE];
+static const Glyph1 *glyphOf(FT_Face f, bool bold, int size, int cp) {
+  int key = (bold ? 1 << 30 : 0) | (size << 21) | cp;  // size < 512, cp < 2^21
+  unsigned h = ((unsigned)key * 2654435761u) >> 21;
+  for (int n = 0; n < GCACHE; n++, h = (h + 1) % GCACHE) {
+    Glyph1 &g = gcache[h];
+    if (g.key == key + 1) return &g;
+    if (!g.key) {
+      FT_Set_Pixel_Sizes(f, 0, size);
+      if (FT_Load_Char(f, cp, FT_LOAD_RENDER)) return NULL;
+      FT_GlyphSlot s = f->glyph;
+      g.key = key + 1; g.w = s->bitmap.width; g.h = s->bitmap.rows; g.left = s->bitmap_left; g.top = s->bitmap_top; g.adv = s->advance.x >> 6;
+      g.bits = NULL;
+      if (g.w && g.h) {
+        g.bits = (unsigned char *)malloc(g.w * g.h);
+        if (g.bits) for (int j = 0; j < g.h; j++) memcpy(g.bits + j * g.w, s->bitmap.buffer + j * s->bitmap.pitch, g.w);
+        else g.w = g.h = 0;
+      }
+      return &g;
+    }
+  }
+  return NULL;
+}
 static int textWidth(const char *str, int size, bool bold = false) {
   FT_Face f = faceOf(bold);
-  FT_Set_Pixel_Sizes(f, 0, size);
   int w = 0;
-  for (const unsigned char *s = (const unsigned char *)str; *s;)
-    if (!FT_Load_Char(f, nextCp(s), FT_LOAD_DEFAULT)) w += f->glyph->advance.x >> 6;
+  for (const unsigned char *s = (const unsigned char *)str; *s;) {
+    const Glyph1 *g = glyphOf(f, bold && uiFaceB, size, nextCp(s));
+    if (g) w += g->adv;
+  }
   return w;
 }
 // y is the baseline; text wider than maxW is cut off
 static void text(const char *str, int x, int y, int size, uint32_t c, int maxW = W, bool bold = false) {
   FT_Face f = faceOf(bold);
-  FT_Set_Pixel_Sizes(f, 0, size);
   int start = x;
   for (const unsigned char *s = (const unsigned char *)str; *s;) {
-    if (FT_Load_Char(f, nextCp(s), FT_LOAD_RENDER)) continue;
-    FT_GlyphSlot g = f->glyph;
-    if (x - start + (g->advance.x >> 6) > maxW) break;
-    for (int j = 0; j < (int)g->bitmap.rows; j++)
-      for (int i = 0; i < (int)g->bitmap.width; i++)
-        blend(x + g->bitmap_left + i, y - g->bitmap_top + j, c, g->bitmap.buffer[j * g->bitmap.pitch + i]);
-    x += g->advance.x >> 6;
+    const Glyph1 *g = glyphOf(f, bold && uiFaceB, size, nextCp(s));
+    if (!g) continue;
+    if (x - start + g->adv > maxW) break;
+    for (int j = 0; j < g->h; j++) {
+      const unsigned char *row = g->bits + j * g->w;
+      for (int i = 0; i < g->w; i++) if (row[i]) blend(x + g->left + i, y - g->top + j, c, row[i]);
+    }
+    x += g->adv;
   }
 }
 static void textRight(const char *str, int right, int y, int size, uint32_t c, int maxW = W, bool bold = false) {
@@ -305,6 +381,7 @@ struct UiState {
   int tone;                            // 0 info, 1 good, 2 problem, 3 working
   int menu, menuSel, menuConfirm;      // the Options panel
   int anim;                            // the background moves
+  float selPos;                        // where the highlight is now while it slides to the selected row
   const char *forgetText;              // third item of the Options panel
   const char *update;                  // notice about a newer release, or ""
   int updateReady;                     // a newer release can be downloaded; 2 = and it has notes to read
@@ -328,12 +405,15 @@ static void drawUi(const UiState &u) {
     text("Press R1 to add a Wi-Fi network, or Square to save", 160, 545, 28, DIM, 900);
     text("the connection this PS4 is using now.", 160, 585, 28, DIM, 900);
   }
-  int first = u.sel > 5 ? u.sel - 5 : 0;
-  for (int i = first; i < u.count && i < first + 6; i++) {
-    int y = 236 + (i - first) * 94;
+  // the list scrolls and the highlight slides, so rows are placed by a fractional position
+  float pos = u.selPos < 0 ? 0 : u.selPos;
+  float top = pos > 5 ? pos - 5 : 0;
+  clipY0 = 224; clipY1 = 812;
+  if (u.count) select_(100, 236 + (int)((pos - top) * 94 + 0.5f), 1000, 84, 20);
+  for (int i = (int)top; i < u.count && i <= (int)top + 6; i++) {
+    int y = 236 + (int)((i - top) * 94 + 0.5f);
     bool s = i == u.sel;
-    if (s) select_(100, y, 1000, 84, 20);
-    else if (i + 1 < u.count && i + 1 < first + 6 && i + 1 != u.sel) hline(132, y + 89, 936, LINE, 70);
+    if (i + 1 < u.count && i + 1 != u.sel && i != u.sel) hline(132, y + 89, 936, LINE, 70);
     int p = u.signal[i];
     bool away = !u.wired[i] && u.scanned && !p && i != u.connected;
     uint32_t ink = away ? DIM : s ? WHITE : TXT;
@@ -347,6 +427,7 @@ static void drawUi(const UiState &u) {
     else if (away) textRight("Not in range", 1060, y + 52, 26, DIM);
     else textRight(bandName(u.bands[i]), 1060, y + 52, 26, DIM, 180);
   }
+  clipY0 = 0; clipY1 = H;
   if (u.count > 6) {
     snprintf(buf, sizeof(buf), "%d of %d", u.sel + 1, u.count);
     text(buf, 100, 842, 24, DIM);
@@ -435,17 +516,19 @@ static char kbChar(int page, int row, int col, bool shift) {
 }
 
 static int scanTextX() { return 960 - (textWidth("Scanning", 44) + 112) / 2; }
-static void drawNearby(const Nearby *n, int count, int sel, int scanning) {
+static void drawNearby(const Nearby *n, int count, int sel, int scanning, float selPos = -1) {
   background();
   header("Add a network", !scanning ? "Pick a password-protected network nearby" : count ? "Scanning" : "");
   if (!count && scanning) text("Scanning", scanTextX(), 500, 44, WHITE);
   else if (!count) text("Nothing found yet. The list refreshes on its own.", 180, 480, 36, DIM);
-  int first = sel > 6 ? sel - 6 : 0;
-  for (int i = first; i < count && i < first + 7; i++) {
-    int y = 232 + (i - first) * 96;
+  float pos = selPos < 0 ? sel : selPos;
+  float top = pos > 6 ? pos - 6 : 0;
+  clipY0 = 220; clipY1 = 908;
+  if (count) select_(100, 232 + (int)((pos - top) * 96 + 0.5f), 1720, 84, 20);
+  for (int i = (int)top; i < count && i <= (int)top + 7; i++) {
+    int y = 232 + (int)((i - top) * 96 + 0.5f);
     bool s = i == sel;
-    if (s) select_(100, y, 1720, 84, 20);
-    else hline(132, y + 89, 1656, LINE, 60);
+    if (i != sel && i + 1 != sel) hline(132, y + 89, 1656, LINE, 60);
     bars(136, y + 14, n[i].percent, s ? WHITE : TXT);
     text(n[i].ssid, 214, y + 54, 36, s ? WHITE : TXT, 1000, s);
     text(bandName(n[i].bands), 1300, y + 53, 27, DIM);
@@ -453,6 +536,7 @@ static void drawNearby(const Nearby *n, int count, int sel, int scanning) {
     text(pct, 1530, y + 53, 27, DIM);
     if (n[i].saved) text("Saved", 1680, y + 53, 26, GOOD);
   }
+  clipY0 = 0; clipY1 = H;
   button(G_CROSS, 124, 1010); text("Choose", 162, 1020, 28, TXT);
   button(G_CIRCLE, 340, 1010); text("Back", 378, 1020, 28, TXT);
 }
