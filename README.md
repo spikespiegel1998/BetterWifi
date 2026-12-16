@@ -49,7 +49,7 @@ Save several Wi-Fi networks, and your cable setup, on a PS4 running GoldHEN and 
 | Left / Right | Choose DNS preset |
 | R1 | Add a network |
 | Options | Open the menu: rename, custom primary and secondary DNS, forget Wi-Fi |
-| R3 (click the right stick) | Check for updates, or download a newer one |
+| R3 (click the right stick) | Check for updates. When a newer one is out, it shows what's new, then you can download it |
 
 On the keyboard: L3 capitals, R3 symbols, L2 show/hide, Options connect.
 

@@ -28,6 +28,7 @@ static bool updStarted = false;
 // written by the worker before updDone is set, read by the screen only afterwards
 static int updResult = UPD_NONE, updError = 0, updStatus = 0;
 static char updTag[16] = "", updUrl[256] = "";
+static char updNotes[1600] = "";  // what is new in that release, as plain lines
 static long updSize = 0;
 static unsigned char *updData = NULL;
 // owned by the screen's thread
@@ -90,6 +91,7 @@ static void *updCheckWorker(void *) {
       if (verNumber(tag) > verNumber(APP_VERSION) &&
           releaseAsset((const char *)body, updUrl, sizeof(updUrl), &updSize) && updSize <= PKG_MAX) {
         snprintf(updTag, sizeof(updTag), "%s", tag);
+        if (!releaseNotes((const char *)body, updNotes, sizeof(updNotes))) updNotes[0] = 0;
         updResult = UPD_NEWER;
       }
     }
@@ -130,7 +132,7 @@ static int updateStep(bool online) {
   updJob = UPD_IDLE;
   if (updResult == UPD_NEWER) {
     updAvailable = true;
-    snprintf(updNote, sizeof(updNote), "Update %s is out. Click the right stick to download it.", updTag);
+    snprintf(updNote, sizeof(updNote), "Update %s is out. Click the right stick to %s.", updTag, updNotes[0] ? "see what's new" : "download it");
   }
 #ifdef UPDATE_DEBUG
   if (updResult == UPD_NOCHECK)

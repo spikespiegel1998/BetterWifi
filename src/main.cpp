@@ -681,7 +681,7 @@ static bool stepUpdate() {
     else snprintf(msg, sizeof(msg), "Download failed (0x%08X, status %d).", updError, updStatus);
   } else if (updManual) {
     tone = r == UPD_NOCHECK ? 2 : 1;
-    if (r == UPD_NEWER) snprintf(msg, sizeof(msg), "%s is out. Click the right stick to download it.", updTag);
+    if (r == UPD_NEWER) snprintf(msg, sizeof(msg), "%s is out. Click the right stick to %s.", updTag, updNotes[0] ? "see what's new" : "download it");
     else if (r == UPD_LATEST) snprintf(msg, sizeof(msg), "You have the latest version (%s).", APP_VERSION);
     else snprintf(msg, sizeof(msg), "Could not check GitHub (0x%08X, status %d).", updError, updStatus);
   }
@@ -738,7 +738,7 @@ static void render(int sel) {
     }
   }
   u.update = updNote;
-  u.updateReady = updAvailable;
+  u.updateReady = updAvailable ? (updNotes[0] ? 2 : 1) : 0;
   u.dnsChoice = DNS[dns].name; u.dnsMode = dnsMode; u.msg = msg; u.tone = tone;
   u.menu = menuOpen; u.menuSel = menuSel; u.menuConfirm = menuConfirm;
   u.forgetText = menuConfirm ? (cableSel ? "Press again to remove" : "Press again to forget") : (cableSel ? "Remove Wired" : "Forget Wi-Fi");
@@ -769,7 +769,7 @@ static int stepMessage(bool busy) {
   return 2;
 }
 
-static int screen = 0, listSel = 0, kbRow = 1, kbCol = 0, kbPage = 0;
+static int screen = 0, listSel = 0, kbRow = 1, kbCol = 0, kbPage = 0, notesTop = 0;
 static bool kbShift = false, kbShow = true;
 static char editName[NICKLEN + 1] = "", editSsid[33] = "";
 
@@ -779,6 +779,7 @@ static void renderScreen(int sel) {
   else if (screen == 5) drawDnsEntry(dnsText[0], dnsText[1], dnsField, dnsKey, tone == 2 ? msg : "");
   else if (screen == 3) drawConnecting(revert == 2 ? "Reconnecting to" : "Connecting to", nickOf(revert == 2 ? target : joinSsid));
   else if (screen == 4) drawKeyboard(shownName(editSsid), editName, kbRow, kbCol, kbPage, kbShift, true, "", true);
+  else if (screen == 6) drawWhatsNew(updTag, updNotes, notesTop);
   else render(sel);
 }
 
@@ -860,8 +861,22 @@ static void pressCross(int sel) {
   else doDns();
 }
 
+// "What's new": scroll the notes, Cross downloads the update, Circle goes back
+static void notesInput(uint32_t hit) {
+  NoteLine lines[NOTE_MAX];
+  int n = wrapNotes(updNotes, lines, NOTE_MAX), maxTop = notesMaxTop(lines, n);
+  if (notesTop > maxTop) notesTop = maxTop;
+  if ((hit & ORBIS_PAD_BUTTON_UP) && notesTop > 0) notesTop--;
+  if ((hit & ORBIS_PAD_BUTTON_DOWN) && notesTop < maxTop) notesTop++;
+  if (hit & (ORBIS_PAD_BUTTON_L1 | ORBIS_PAD_BUTTON_LEFT)) notesTop = notesTop > 8 ? notesTop - 8 : 0;
+  if (hit & (ORBIS_PAD_BUTTON_R1 | ORBIS_PAD_BUTTON_RIGHT)) notesTop = notesTop + 8 < maxTop ? notesTop + 8 : maxTop;
+  if (hit & ORBIS_PAD_BUTTON_CIRCLE) { screen = 0; tone = 0; msg[0] = 0; }
+  if (hit & ORBIS_PAD_BUTTON_CROSS) { screen = 0; updManual = false; updateAction(); }
+}
+
 static void addInput(uint32_t hit) {
   if (screen == 3) return;  // connecting: wait for the result
+  if (screen == 6) { notesInput(hit); return; }
   if (screen == 5) { dnsInput(hit); return; }
   if (screen == 1) {
     if ((hit & ORBIS_PAD_BUTTON_UP) && listSel > 0) listSel--;
@@ -1018,6 +1033,7 @@ int main() {
     }
     if (!screen && !menuOpen && ready && (hit & ORBIS_PAD_BUTTON_R3)) {
       if (netStep) { tone = 2; snprintf(msg, sizeof(msg), "Still switching networks. Try again in a moment."); }
+      else if (updAvailable && updNotes[0]) { notesTop = 0; screen = 6; }
       else { updManual = !updAvailable; updateAction(); }
       dirty = true; hit = 0;
     }

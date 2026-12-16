@@ -253,7 +253,7 @@ struct UiState {
   int menu, menuSel, menuConfirm;      // the Options panel
   const char *forgetText;              // third item of the Options panel
   const char *update;                  // notice about a newer release, or ""
-  int updateReady;                     // a newer release can be downloaded
+  int updateReady;                     // a newer release can be downloaded; 2 = and it has notes to read
   int dnsMode;                         // Cross sets the DNS instead of switching
 };
 
@@ -352,7 +352,7 @@ static void drawUi(const UiState &u) {
     x += 38 + textWidth(hint[i], 28) + 56;
   }
   const char *key[3] = {"R1", "OPTIONS", "R3"};
-  const char *does[3] = {"Add network", "More", u.updateReady ? "Download update" : "Updates"};
+  const char *does[3] = {"Add network", "More", u.updateReady == 2 ? "What's new" : u.updateReady ? "Download update" : "Updates"};
   const int box[3] = {76, 130, 76};
   int x = 1820;
   for (int i = 2; i >= 0; i--) x -= box[i] + 14 + textWidth(does[i], 28) + (i ? 40 : 0);
@@ -471,6 +471,101 @@ static void drawConnecting(const char *title, const char *ssid) {
   text(title, 960 - textWidth(title, 36) / 2, 468, 36, DIM);
   int w = textWidth(ssid, 54, true);
   text(ssid, w < 900 ? 960 - w / 2 : 510, 550, 54, WHITE, 900, true);
+}
+
+// ---- "What's new": the notes of a newer release, wrapped to fit and scrolled by whole lines
+struct NoteLine { const char *p; int len, kind; };  // kind: 0 text, 1 first line of a bullet, 2 rest of a bullet, 3 heading, 4 gap
+#define NOTE_SIZE 32
+#define NOTE_MAX 200
+#define NOTE_AREA 570   // height the lines can use inside the panel
+static int noteWidth(const char *s, int n, int size, bool bold) {
+  FT_Face f = faceOf(bold);
+  FT_Set_Pixel_Sizes(f, 0, size);
+  int w = 0;
+  const unsigned char *e = (const unsigned char *)s + n;
+  for (const unsigned char *p = (const unsigned char *)s; p < e;)
+    if (!FT_Load_Char(f, nextCp(p), FT_LOAD_DEFAULT)) w += f->glyph->advance.x >> 6;
+  return w;
+}
+static int noteHeight(int kind) { return kind == 4 ? 26 : kind == 3 ? 60 : 46; }
+static int wrapNotes(const char *s, NoteLine *out, int max, int width = 1540) {
+  int n = 0;
+  while (*s && n < max) {
+    const char *e = strchr(s, '\n');
+    int len = e ? (int)(e - s) : (int)strlen(s);
+    const char *p = s;
+    int kind = 0, indent = 0;
+    if (!len) { if (n) out[n++] = {p, 0, 4}; }
+    else {
+      if (len > 1 && p[0] == '-' && p[1] == ' ') { p += 2; len -= 2; kind = 1; indent = 36; }
+      else if (p[0] == '#') { while (len && *p == '#') { p++; len--; } while (len && *p == ' ') { p++; len--; } kind = 3; }
+      bool first = true;
+      while (len > 0 && n < max) {
+        int fit = 0, brk = -1, w = 0;
+        FT_Face f = faceOf(kind == 3);
+        FT_Set_Pixel_Sizes(f, 0, kind == 3 ? 38 : NOTE_SIZE);
+        for (const unsigned char *q = (const unsigned char *)p; q < (const unsigned char *)p + len;) {
+          const unsigned char *at = q;
+          if (FT_Load_Char(f, nextCp(q), FT_LOAD_DEFAULT)) continue;
+          w += f->glyph->advance.x >> 6;
+          if (w > width - indent && fit) break;
+          fit = (int)(q - (const unsigned char *)p);
+          if (*at == ' ') brk = (int)(at - (const unsigned char *)p);
+        }
+        int cut = fit;
+        if (fit < len && brk > 0) cut = brk;
+        out[n++] = {p, cut, kind == 3 ? 3 : kind ? (first ? 1 : 2) : 0};
+        first = false;
+        p += cut; len -= cut;
+        while (len > 0 && *p == ' ') { p++; len--; }
+      }
+    }
+    s = e ? e + 1 : s + (e ? 0 : strlen(s));
+  }
+  while (n && out[n - 1].kind == 4) n--;
+  return n;
+}
+// the first line to show when scrolled all the way down
+static int notesMaxTop(const NoteLine *l, int n) {
+  int h = 0, t = n;
+  while (t > 0 && h + noteHeight(l[t - 1].kind) <= NOTE_AREA) h += noteHeight(l[--t].kind);
+  return t;
+}
+static void drawWhatsNew(const char *tag, const char *notes, int top) {
+  static NoteLine l[NOTE_MAX];
+  int n = wrapNotes(notes, l, NOTE_MAX);
+  int maxTop = notesMaxTop(l, n);
+  if (top > maxTop) top = maxTop;
+  background();
+  char title[48];
+  snprintf(title, sizeof(title), "What's new in %s", tag);
+  header(title, "Read what changed, then download the update when you are ready.");
+  rrect(100, 232, 1720, 610, 22, 0x050B1E, 120);
+  ring(100, 232, 1720, 610, 22, 1.4f, WHITE, 50);
+  int y = 232 + 20;
+  for (int i = top; i < n; i++) {
+    int h = noteHeight(l[i].kind);
+    if (y - (232 + 20) + h > NOTE_AREA) break;
+    char buf[400];
+    int len = l[i].len < (int)sizeof(buf) - 1 ? l[i].len : (int)sizeof(buf) - 1;
+    memcpy(buf, l[i].p, len); buf[len] = 0;
+    if (l[i].kind == 3) text(buf, 140, y + 44, 38, WHITE, 1560, true);
+    else if (l[i].kind) {
+      if (l[i].kind == 1) disc(152, y + 25, 5, WHITE);
+      text(buf, 176, y + 34, NOTE_SIZE, TXT, 1540);
+    } else if (l[i].kind == 0) text(buf, 140, y + 34, NOTE_SIZE, TXT, 1560);
+    y += h;
+  }
+  if (maxTop > 0) {  // scroll bar
+    int track = 570, thumb = track * 3 / (3 + maxTop);
+    if (thumb < 48) thumb = 48;
+    int ty = 252 + (track - thumb) * top / maxTop;
+    rrect(1792, 252, 6, track, 3, WHITE, 40);
+    rrect(1792, ty, 6, thumb, 3, WHITE, 200);
+  }
+  button(G_CROSS, 124, 1010); text("Download", 162, 1020, 28, TXT);
+  button(G_CIRCLE, 394, 1010); text("Not now", 432, 1020, 28, TXT);
+  if (maxTop > 0) { pill(1560, 986, 170, "UP / DOWN", 22); text("Scroll", 1744, 1020, 28, TXT); }
 }
 
 // where the loading dots go on the "add network" screen: right after the word "Scanning"
