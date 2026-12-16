@@ -52,8 +52,9 @@ struct Profile { Val v[NKEYS]; };
 struct Store { uint32_t magic, count; Profile p[MAXP]; };
 
 #define MAGIC 0x57494632
-#define STORE "/data/wifiprofiles.bin"
-#define UNDO  "/data/wifiprofiles_undo.bin"
+#define DATADIR "/data/BetterWifi"  // everything the app keeps lives in this one folder
+#define STORE DATADIR "/profiles.bin"
+#define UNDO  DATADIR "/undo.bin"
 
 static Store store;
 static char msg[256] = "";  // the message bar is hidden while this is empty
@@ -91,7 +92,7 @@ static bool wiredNow(const Profile &cur);
 static void makeWired(Profile &p);
 
 // Favorites are kept by network name in their own file, and listed first.
-#define FAVFILE "/data/wifiprofiles_fav.bin"
+#define FAVFILE DATADIR "/favorites.bin"
 struct Favs { uint32_t magic; char ssid[MAXP][33]; };
 static Favs favs;
 static bool isFav(const char *ssid) {
@@ -119,7 +120,7 @@ static int sortFavs(int sel) {
 }
 
 // Nicknames live in their own file, so the saved networks file is unchanged.
-#define NICKFILE "/data/wifiprofiles_names.bin"
+#define NICKFILE DATADIR "/names.bin"
 #define NICKLEN 24
 struct Nick { char ssid[33]; char name[NICKLEN + 1]; };
 struct Nicks { uint32_t magic; Nick e[MAXP]; };
@@ -220,7 +221,7 @@ static void doSave(int &sel) {
 
 // DNS choices. 0 leaves each profile exactly as it was saved.
 struct Dns { const char *name; int manual; const char *a, *b; };
-#define CUSTOMFILE "/data/wifiprofiles_dnscustom.bin"
+#define CUSTOMFILE DATADIR "/dnscustom.bin"
 struct Custom { uint32_t magic; char p[16], s[16]; };
 static Custom custom;
 static char customName[40] = "Custom: not set yet";
@@ -238,7 +239,7 @@ static const Dns DNS[] = {
 };
 #define CUSTOMDNS 5
 #define NDNS ((int)(sizeof(DNS)/sizeof(DNS[0])))
-#define DNSFILE "/data/wifiprofiles_dns.bin"
+#define DNSFILE DATADIR "/dns.bin"
 static int dns = 0;
 
 static void setKey(Profile &p, int32_t id, int i, const char *str) {
@@ -930,6 +931,25 @@ static void addInput(uint32_t hit) {
   if (hit & ORBIS_PAD_BUTTON_OPTIONS) startConnect();
 }
 
+// Earlier versions kept six loose files in /data. Moves them into the app's folder (a file already there is
+// left alone) and removes the leftovers of an early test version. Needs elevated access.
+static void tidyData() {
+  mkdir(DATADIR, 0777);
+  static const char *moves[][2] = {
+    {"/data/wifiprofiles.bin", STORE},          {"/data/wifiprofiles_undo.bin", UNDO},
+    {"/data/wifiprofiles_fav.bin", FAVFILE},    {"/data/wifiprofiles_names.bin", NICKFILE},
+    {"/data/wifiprofiles_dnscustom.bin", CUSTOMFILE}, {"/data/wifiprofiles_dns.bin", DNSFILE},
+  };
+  for (unsigned i = 0; i < sizeof(moves) / sizeof(moves[0]); i++) {
+    struct stat st;
+    if (stat(moves[i][0], &st) == 0 && stat(moves[i][1], &st) != 0) rename(moves[i][0], moves[i][1]);
+    char tmp[128];
+    snprintf(tmp, sizeof(tmp), "%s.tmp", moves[i][0]);  // an interrupted save from an older version
+    remove(tmp);
+  }
+  remove("/data/wifiscan.txt");
+}
+
 int main() {
   setvbuf(stdout, NULL, _IONBF, 0);
   Scene2D *scene = new Scene2D(1920, 1080, 4);
@@ -951,6 +971,7 @@ int main() {
   bool ready = elevate();
   if (!ready) snprintf(msg, sizeof(msg), "GoldHEN not detected. Load GoldHEN and reopen.");
   else {
+    tidyData();
     if (!loadFile(STORE, &store, sizeof(store)) || store.magic != MAGIC || store.count > MAXP) {
       memset(&store, 0, sizeof(store));
       store.magic = MAGIC;

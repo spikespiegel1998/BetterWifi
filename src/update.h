@@ -13,7 +13,7 @@
 #include "version.h"
 
 #ifndef APP_VERSION
-#define APP_VERSION "1.03"
+#define APP_VERSION "1.04"
 #endif
 #define RELEASE_API "https://api.github.com/repos/spikespiegel1998/BetterWifi/releases/latest"
 #define PKG_DIR "/data/pkg"

@@ -15,6 +15,7 @@ Save several Wi-Fi networks, and your cable setup, on a PS4 running GoldHEN and 
 ## Features
 - **Wired (LAN cable) entry:** save your cable setup with its own DNS and switch between the cable and any saved Wi-Fi network without retyping a password. Saving the cable doesn't touch your saved Wi-Fi
 - Looks like the PS4's own Settings screens
+- Keeps everything in one folder, `/data/BetterWifi/`. Older loose files in `/data` are moved there on first launch
 - Tells you when a newer release is on GitHub (it contacts GitHub when it opens), shows what's new in it, and can download it to `/data/pkg/` for you to install
 - Forget a network: removes it from the list, and from the PS4 if that's the one it's set up on
 - nanoDNS preset (127.0.0.1) for people running the [nanoDNS](https://github.com/drakmor/nanoDNS) payload
@@ -31,7 +32,7 @@ Save several Wi-Fi networks, and your cable setup, on a PS4 running GoldHEN and 
 
 ## Before you use it
 - **It writes to the PS4's system settings registry.** Write down your Wi-Fi details first. Use at your own risk.
-- **Passwords are stored unencrypted** in `/data/wifiprofiles.bin` and `/data/wifiprofiles_undo.bin`. Don't share those files.
+- **Passwords are stored unencrypted** in `/data/BetterWifi/profiles.bin` and `/data/BetterWifi/undo.bin`. Don't share those files.
 - It uses undocumented system calls for scanning and reconnecting. It may not work on every firmware.
 - DNS presets are third-party servers. Whoever runs one can see your lookups, and blocking is not guaranteed. Keep automatic updates off too.
 
