@@ -50,9 +50,9 @@ static inline void blend(int x, int y, uint32_t c, int a) {
 }
 
 // ---- the background -------------------------------------------------------------------------
-// Colour of the background at a point and a moment (t in seconds): the dark blue slope, a soft light in the
-// top right corner that drifts a little, and a few slow silky bands of light. Smooth enough that it is only
-// worked out every 16 pixels and filled in between.
+// The picture behind everything: the dark blue slope, a soft light in the top right corner and a few
+// silky bands of light. It does not move, so it is worked out once (every 16 pixels, filled in between)
+// and kept; putting a screen together is then just copying it and drawing the screen on top.
 static uint32_t bgField(float x, float y, float t) {
   float fx = x / W, fy = y / H;
   float tt = 0.78f * fy + 0.22f * fx;                 // darker toward the bottom right
@@ -74,39 +74,42 @@ static uint32_t bgField(float x, float y, float t) {
 #define CELL 16
 #define GW (W / CELL + 1)
 #define GH (H / CELL + 2)
-static uint32_t bgRows[GH][W];  // the background on every 16th row, already filled in sideways
+static uint32_t bgFull[W * H];
 static inline uint32_t lerpPix(uint32_t a, uint32_t b, uint32_t w) {  // w: 0..256, two channels at a time
   uint32_t rb = (((a & 0xFF00FFu) * (256 - w) + (b & 0xFF00FFu) * w) >> 8) & 0xFF00FFu;
   uint32_t g = (((a & 0x00FF00u) * (256 - w) + (b & 0x00FF00u) * w) >> 8) & 0x00FF00u;
   return rb | g;
 }
-// work out the background for moment t
-static void tickBackground(float t) {
+static void initBackground() {
+  static uint32_t grid[GH][W];
   uint32_t col[GW];
   for (int gy = 0; gy < GH; gy++) {
-    for (int gx = 0; gx < GW; gx++) col[gx] = bgField((float)(gx * CELL), (float)(gy * CELL), t);
-    for (int x = 0; x < W; x++) bgRows[gy][x] = lerpPix(col[x / CELL], col[x / CELL + 1], (x % CELL) * 16);
+    for (int gx = 0; gx < GW; gx++) col[gx] = bgField((float)(gx * CELL), (float)(gy * CELL), 6.0f);
+    for (int x = 0; x < W; x++) grid[gy][x] = lerpPix(col[x / CELL], col[x / CELL + 1], (x % CELL) * 16);
+  }
+  for (int y = 0; y < H; y++) {
+    uint32_t w = (y % CELL) * 16;
+    for (int x = 0; x < W; x++) bgFull[y * W + x] = 0x80000000u | (w ? lerpPix(grid[y / CELL][x], grid[y / CELL + 1][x], w) : grid[y / CELL][x]);
   }
 }
 // background first, then whatever the app drew on the layer
 static void composeFrame() {
   for (int y = 0; y < H; y++) {
-    const uint32_t *ra = bgRows[y / CELL], *rb = bgRows[y / CELL + 1], *l = layer + y * W;
-    uint32_t *o = canvas + y * W, w = (y % CELL) * 16;
+    const uint32_t *bgr = bgFull + y * W, *l = layer + y * W;
+    uint32_t *o = canvas + y * W;
     for (int x = 0; x < W; x++) {
       uint32_t p = l[x], la = p >> 24;
-      if (layerFade < 256 && la) {  // a screen fading in: everything on the layer is scaled down
+      if (!la) { o[x] = bgr[x]; continue; }
+      if (layerFade < 256) {  // a screen fading in: everything on the layer is scaled down
         p = (((p & 0xFF00FFu) * layerFade >> 8) & 0xFF00FFu) | (((p & 0x00FF00u) * layerFade >> 8) & 0x00FF00u) | ((la * layerFade >> 8) << 24);
         la = p >> 24;
+        if (!la) { o[x] = bgr[x]; continue; }
       }
-      if (la == 255) { o[x] = 0x80000000u | (p & 0xFFFFFFu); continue; }  // covered: the background is not needed
-      uint32_t bg = w ? lerpPix(ra[x], rb[x], w) : ra[x];
-      if (!la) o[x] = 0x80000000u | bg;
-      else {
-        uint32_t inv = ((255 - la) * 257) >> 8;
-        uint32_t rbp = (((bg & 0xFF00FFu) * inv) >> 8) & 0xFF00FFu, gp = (((bg & 0x00FF00u) * inv) >> 8) & 0x00FF00u;
-        o[x] = 0x80000000u | ((p & 0xFFFFFFu) + (rbp | gp));
-      }
+      if (la == 255) { o[x] = 0x80000000u | (p & 0xFFFFFFu); continue; }
+      uint32_t bg = bgr[x] & 0xFFFFFFu;
+      uint32_t inv = ((255 - la) * 257) >> 8;
+      uint32_t rbp = (((bg & 0xFF00FFu) * inv) >> 8) & 0xFF00FFu, gp = (((bg & 0x00FF00u) * inv) >> 8) & 0x00FF00u;
+      o[x] = 0x80000000u | ((p & 0xFFFFFFu) + (rbp | gp));
     }
   }
 }
@@ -380,7 +383,6 @@ struct UiState {
   const char *realName;                // the network's own name, if the selected one was renamed
   int tone;                            // 0 info, 1 good, 2 problem, 3 working
   int menu, menuSel, menuConfirm;      // the Options panel
-  int anim;                            // the background moves
   float selPos;                        // where the highlight is now while it slides to the selected row
   const char *forgetText;              // third item of the Options panel
   const char *update;                  // notice about a newer release, or ""
@@ -435,15 +437,15 @@ static void drawUi(const UiState &u) {
 
   // right side: either the Options panel, or the details of the selected entry
   if (u.menu) {
-    const char *item[4] = {"Rename", "Custom DNS", u.anim ? "Moving background: On" : "Moving background: Off", u.forgetText};
+    const char *item[3] = {"Rename", "Custom DNS", u.forgetText};
     rrect(1150, 236, 670, 590, 22, 0x050B1E, 120);
     text(u.count ? u.names[u.sel] : "Options", 1190, 300, 38, WHITE, 590, true);
     hline(1190, 330, 590, LINE, 100);
-    for (int i = 0; i < 4; i++) {
+    for (int i = 0; i < 3; i++) {
       int y = 356 + i * 100;
-      bool s = i == u.menuSel, off = !u.count && (i == 0 || i == 3);
+      bool s = i == u.menuSel, off = !u.count && (i == 0 || i == 2);
       if (s) select_(1172, y, 626, 84, 20);
-      text(item[i], 1210, y + 54, 34, off ? DIM : i == 3 && !s ? BAD : WHITE, 560, s);
+      text(item[i], 1210, y + 54, 34, off ? DIM : i == 2 && !s ? BAD : WHITE, 560, s);
     }
     button(G_CROSS, 124, 1010); text("Select", 162, 1020, 28, TXT);
     button(G_CIRCLE, 340, 1010); text("Close", 378, 1020, 28, TXT);

@@ -15,7 +15,7 @@ Save several Wi-Fi networks, and your cable setup, on a PS4 running GoldHEN and 
 ## Features
 - **Wired (LAN cable) entry:** save your cable setup with its own DNS and switch between the cable and any saved Wi-Fi network without retyping a password. Saving the cable doesn't touch your saved Wi-Fi
 - Looks like the PS4's own Settings screens
-- Slowly moving background like the PS4's own, with a highlight that slides between rows. The moving background can be turned off in Options, and turns itself off if a console is too slow for it
+- A highlight that slides between rows and screens that fade in, like the PS4's own menus
 - Keeps everything in one folder, `/data/BetterWifi/`. Older loose files in `/data` are moved there on first launch
 - Tells you when a newer release is on GitHub (it contacts GitHub when it opens), shows what's new in it, and can download it to `/data/pkg/` for you to install
 - Forget a network: removes it from the list, and from the PS4 if that's the one it's set up on
