@@ -8,12 +8,14 @@ Save several Wi-Fi networks, and your cable setup, on a PS4 running GoldHEN and 
 
 ![Options menu](screenshots/options.png)
 
+![What's new in an update](screenshots/whats-new.png)
+
 **Firmware:** tested on 12.50. A user reports it works on 14.02. One user on 13.52 reported their console shutting off; the cause isn't known yet.
 
 ## Features
 - **Wired (LAN cable) entry:** save your cable setup with its own DNS and switch between the cable and any saved Wi-Fi network without retyping a password. Saving the cable doesn't touch your saved Wi-Fi
 - Looks like the PS4's own Settings screens
-- Tells you when a newer release is on GitHub (it contacts GitHub when it opens), and can download it to `/data/pkg/` for you to install
+- Tells you when a newer release is on GitHub (it contacts GitHub when it opens), shows what's new in it, and can download it to `/data/pkg/` for you to install
 - Forget a network: removes it from the list, and from the PS4 if that's the one it's set up on
 - nanoDNS preset (127.0.0.1) for people running the [nanoDNS](https://github.com/drakmor/nanoDNS) payload
 - Save up to 10 networks, including IP, DNS and proxy settings
