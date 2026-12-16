@@ -949,7 +949,7 @@ static void tidyData() {
     remove(tmp);
   }
   remove("/data/wifiscan.txt");
-  remove(DATADIR "/settings.bin");  // only the 1.05 test builds ever wrote this
+  remove(DATADIR "/settings.bin");  // only a test build ever wrote this
 }
 
 int main() {
