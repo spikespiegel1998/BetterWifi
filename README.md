@@ -18,6 +18,7 @@ Save several Wi-Fi networks, and your cable setup, on a PS4 running GoldHEN and 
 - Smooth, light drawing: the screen is only redrawn when something changes
 - Keeps everything in one folder, `/data/BetterWifi/`. Older loose files in `/data` are moved there on first launch
 - Tells you when a newer release is on GitHub (it contacts GitHub when it opens), shows what's new in it, and can download it to `/data/pkg/` for you to install
+- Shows what's new the first time you open a new version, with a QR code to the feedback/bug-report form so you don't have to type it in
 - Forget a network: removes it from the list, and from the PS4 if that's the one it's set up on
 - nanoDNS preset (127.0.0.1) for people running the [nanoDNS](https://github.com/drakmor/nanoDNS) payload
 - Save up to 10 networks, including IP, DNS and proxy settings

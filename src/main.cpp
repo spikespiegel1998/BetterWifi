@@ -781,6 +781,7 @@ static void renderScreen(int sel) {
   else if (screen == 5) drawDnsEntry(dnsText[0], dnsText[1], dnsField, dnsKey, tone == 2 ? msg : "");
   else if (screen == 3) drawConnecting(revert == 2 ? "Reconnecting to" : "Connecting to", nickOf(revert == 2 ? target : joinSsid));
   else if (screen == 4) drawKeyboard(shownName(editSsid), editName, kbRow, kbCol, kbPage, kbShift, true, "", true);
+  else if (screen == 7) drawChristmas();
   else if (screen == 6) drawWhatsNew(updTag, updNotes, notesTop);
   else render(sel);
 }
@@ -878,6 +879,7 @@ static void notesInput(uint32_t hit) {
 
 static void addInput(uint32_t hit) {
   if (screen == 3) return;  // connecting: wait for the result
+  if (screen == 7) { if (hit & (ORBIS_PAD_BUTTON_CIRCLE | ORBIS_PAD_BUTTON_CROSS)) screen = 0; return; }
   if (screen == 6) { notesInput(hit); return; }
   if (screen == 5) { dnsInput(hit); return; }
   if (screen == 1) {
@@ -975,6 +977,17 @@ int main() {
   if (!ready) snprintf(msg, sizeof(msg), "GoldHEN not detected. Load GoldHEN and reopen.");
   else {
     tidyData();
+    // first launch of a new version: show the holiday notice and the feedback QR once
+    {
+      char seen[8] = {0};
+      loadFile(DATADIR "/lastversion.txt", seen, sizeof(seen));  // leaves seen zeroed if there's no file yet
+      char now[8] = {0};
+      snprintf(now, sizeof(now), "%s", APP_VERSION);
+      if (memcmp(seen, now, sizeof(now)) != 0) {
+        screen = 7;
+        saveFile(DATADIR "/lastversion.txt", now, sizeof(now));
+      }
+    }
     if (!loadFile(STORE, &store, sizeof(store)) || store.magic != MAGIC || store.count > MAXP) {
       memset(&store, 0, sizeof(store));
       store.magic = MAGIC;

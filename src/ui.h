@@ -9,6 +9,12 @@
 #include <stdlib.h>
 #include <stdio.h>
 #include <math.h>
+#include "qr_form.h"
+
+// Seasonal build: a few small, static touches (no animation - a moving background and sliding
+// highlight were both tried before and found too laggy, so this stays purely cosmetic and static).
+// Delete this line after the holidays to go back to the plain look.
+#define XMAS 1
 
 #define W 1920
 #define H 1080
@@ -344,6 +350,10 @@ static void header(const char *title, const char *sub, uint32_t subColor = DIM) 
   text(title, 100, 136, 58, WHITE, 1400, true);
   if (sub && sub[0]) text(sub, 102, 182, 28, subColor, 1600);
   hline(100, 206, 1720, LINE, 90);
+#ifdef XMAS
+  static const uint32_t XC[3] = {0xD8453A, 0x3FA66B, 0xE8C34C};
+  for (int x = 112; x < 1810; x += 30) disc((float)x, 206, 2.6f, XC[(x / 30) % 3]);
+#endif
 }
 
 // The message bar can fade out: keep the strip with and without it, and mix the two.
@@ -692,6 +702,50 @@ static void drawWhatsNew(const char *tag, const char *notes, int top) {
   button(G_CROSS, 124, 1010); text("Download", 162, 1020, 28, TXT);
   button(G_CIRCLE, 394, 1010); text("Not now", 432, 1020, 28, TXT);
   if (maxTop > 0) { pill(1560, 986, 170, "UP / DOWN", 22); text("Scroll", 1744, 1020, 28, TXT); }
+}
+
+// a QR code from qr_form.h's bit-packed modules, with its required white quiet zone
+static void drawQr(int x, int y, int px) {
+  const int quiet = 4 * px, side = QR_N * px;
+  rrect(x - quiet, y - quiet, side + 2 * quiet, side + 2 * quiet, 10, WHITE);
+  for (int ry = 0; ry < QR_N; ry++) {
+    uint64_t row = qrRows[ry];
+    for (int rx = 0; rx < QR_N;) {
+      if (!((row >> rx) & 1ULL)) { rx++; continue; }
+      int start = rx;
+      while (rx < QR_N && ((row >> rx) & 1ULL)) rx++;
+      rrect(x + start * px, y + ry * px, (rx - start) * px, px, 0, 0x111111);
+    }
+  }
+}
+
+// ---- Holiday "what's new": shown once the first time a new version is opened
+static void drawChristmas() {
+  background();
+  header("Merry Christmas from BetterWifi!", "Thanks for using the app this year. Here is what changed, and a way to tell me what you want next.");
+
+  rrect(100, 232, 1720, 610, 22, 0x050B1E, 120);
+  ring(100, 232, 1720, 610, 22, 1.4f, WHITE, 50);
+
+  text("What's in this update", 140, 300, 38, WHITE, 800, true);
+  hline(140, 332, 800, LINE, 90);
+  static const char *lines[] = {
+    "- A few small holiday touches, just for December",
+    "- This screen, so you don't miss what's new",
+    "- The usual bug fixes and small improvements",
+  };
+  int ly = 382;
+  for (unsigned i = 0; i < sizeof(lines) / sizeof(lines[0]); i++) { text(lines[i], 140, ly, 30, TXT, 800); ly += 54; }
+  text("Happy holidays, and thanks for flying BetterWifi!", 140, ly + 36, 26, DIM, 800);
+
+  text("Got feedback, or found a bug?", 1020, 300, 34, WHITE, 760, true);
+  text("Scan with your phone to open the form", 1020, 334, 24, DIM, 760);
+  drawQr(1020 + (760 - QR_N * 8) / 2, 388, 8);
+  text("Or go to:", 1020, 780, 22, DIM, 760);
+  text("https://docs.google.com/forms/d/", 1020, 806, 21, TXT, 760);
+  text("1AdT_9NX1Jzbo-OvjPmWUq82sSXYF0OkJC4HeRKzOcL0/viewform", 1020, 830, 21, TXT, 760);
+
+  button(G_CIRCLE, 124, 1010); text("Close", 162, 1020, 28, TXT);
 }
 
 // where the loading dots go on the "add network" screen: right after the word "Scanning"
